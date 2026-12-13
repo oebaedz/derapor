@@ -234,6 +234,7 @@ export function AdminImportPanel({
       'hanya ujian',
     ]);
     const urutanNamed = findOpt(['urutan', 'urut', 'no']);
+    const kelompokNamed = findOpt(['kelompok', 'kategori', 'jenis', 'mulok']);
 
     if (namaRaporNamed >= 0) {
       return {
@@ -242,6 +243,7 @@ export function AdminImportPanel({
         kkm: kkmNamed >= 0 ? kkmNamed : namaRaporNamed === 1 ? 2 : 1,
         hanya_sas: hanyaSasNamed >= 0 ? hanyaSasNamed : namaRaporNamed === 1 ? 3 : 2,
         urutan: urutanNamed >= 0 ? urutanNamed : namaRaporNamed === 1 ? 4 : 3,
+        kelompok: kelompokNamed,
       };
     }
 
@@ -251,6 +253,7 @@ export function AdminImportPanel({
       kkm: kkmNamed >= 0 ? kkmNamed : 1,
       hanya_sas: hanyaSasNamed >= 0 ? hanyaSasNamed : 2,
       urutan: urutanNamed >= 0 ? urutanNamed : 3,
+      kelompok: kelompokNamed,
     };
   }, [parsed.headers]);
 
@@ -513,6 +516,7 @@ export function AdminImportPanel({
         const payloadRows = parsed.rows.map((cells) => ({
           nama: cells[cols.nama] || '',
           ...(cols.nama_rapor >= 0 ? {nama_rapor: cells[cols.nama_rapor] || ''} : {}),
+          ...(cols.kelompok >= 0 ? {kelompok: cells[cols.kelompok] || ''} : {}),
           kkm: cells[cols.kkm] || '',
           hanya_sas: cells[cols.hanya_sas] || '',
           urutan: cells[cols.urutan] || '',
@@ -732,10 +736,10 @@ export function AdminImportPanel({
             <span>
               <strong>Format Kolom:</strong>{' '}
               <code className="font-mono">
-                Nama Mapel [Tab] Nama Cetak Rapor [Tab] KKM (0-100) [Tab] Hanya {examCode} (Ya/Tidak) [Tab] Urutan
+                Nama Mapel [Tab] Nama Cetak Rapor [Tab] KKM (0-100) [Tab] Hanya {examCode} (Ya/Tidak) [Tab] Urutan [Tab] Kelompok (Umum/Mulok)
               </code>
               <span className="block mt-1 text-slate-500">
-                Kolom Nama Cetak Rapor (opsional, otomatis ikut Nama Mapel jika kosong), KKM (default 75), Hanya {examCode} (default Tidak), dan Urutan bersifat opsional. Format 4 kolom lama tanpa Nama Cetak Rapor juga tetap didukung.
+                Kolom Nama Cetak Rapor (opsional), KKM (default 75), Hanya {examCode} (default Tidak), Urutan, dan Kelompok (<code className="font-mono">Umum</code> atau <code className="font-mono">Mulok</code>, default Umum) bersifat opsional.
               </span>
             </span>
           )}

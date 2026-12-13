@@ -68,7 +68,7 @@ input[type="number"] {
 
   .rapor-sheet-page.rapor-sheet-cover,
   .rapor-sheet-page.rapor-sheet-identitas {
-    min-height: 266mm !important;
+    min-height: 256mm !important;
   }
 
   .rapor-sheet-page:last-child {

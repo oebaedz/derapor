@@ -1,4 +1,4 @@
-import {AlertTriangle, Download, Edit3, Image as ImageIcon, Lock, X} from 'lucide-react';
+import {AlertTriangle, Download, Edit3, Image as ImageIcon, Lock, Search, X} from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {getExamShortCode} from '../lib/examLabel';
@@ -25,26 +25,31 @@ interface Props {
 interface SelectedCellModal {
   siswaId: string;
   siswaNama: string;
+  siswaKelas: string;
   mapel: MapelItem;
   cell: LegerCell;
 }
 
 export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
   const toast = useToast();
-  const initialTargetKelas = initialKelas || user.kelas_wali || '';
-  const initialLegerUrl = initialTargetKelas
-    ? `/api/leger?kelas=${encodeURIComponent(initialTargetKelas)}`
-    : '/api/leger';
+  const initialTargetKelas = initialKelas || 'ALL';
+  const initialLegerUrl =
+    initialTargetKelas === 'ALL'
+      ? '/api/leger?kelas=ALL'
+      : `/api/leger?kelas=${encodeURIComponent(initialTargetKelas)}`;
+  const initialRemidiUrl =
+    initialTargetKelas === 'ALL'
+      ? '/api/remidi'
+      : `/api/remidi?kelas=${encodeURIComponent(initialTargetKelas)}`;
   const initialLegerCache = getApiCache<LegerResponse>(initialLegerUrl);
-  const initialRemidiCache = initialTargetKelas
-    ? getApiCache<{items: RemidiItem[]}>(`/api/remidi?kelas=${encodeURIComponent(initialTargetKelas)}`)
-    : undefined;
+  const initialRemidiCache = getApiCache<{items: RemidiItem[]}>(initialRemidiUrl);
 
   const [subTab, setSubTab] = useState<'leger' | 'remidi'>('leger');
   const [kelasList, setKelasList] = useState<KelasItem[]>(
     () => initialLegerCache?.accessible_kelas ?? []
   );
   const [selectedKelas, setSelectedKelas] = useState<string>(initialTargetKelas);
+  const [searchQuery, setSearchQuery] = useState('');
   const [leger, setLeger] = useState<LegerResponse | null>(() => initialLegerCache ?? null);
   const [remidiList, setRemidiList] = useState<RemidiItem[]>(
     () => initialRemidiCache?.items ?? []
@@ -68,15 +73,17 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
     }
   }, [initialKelas]);
 
-  const loadData = useCallback(async (kelasName?: string, force = false) => {
-    const legerUrl = kelasName ? `/api/leger?kelas=${encodeURIComponent(kelasName)}` : '/api/leger';
-    const remidiUrlKnown = kelasName
-      ? `/api/remidi?kelas=${encodeURIComponent(kelasName)}`
-      : null;
+  const loadData = useCallback(async (kelasName = 'ALL', force = false) => {
+    const isAll = !kelasName || kelasName === 'ALL';
+    const legerUrl = isAll
+      ? '/api/leger?kelas=ALL'
+      : `/api/leger?kelas=${encodeURIComponent(kelasName)}`;
+    const remidiUrl = isAll
+      ? '/api/remidi'
+      : `/api/remidi?kelas=${encodeURIComponent(kelasName)}`;
 
     const cachedLeger = !force ? getApiCache<LegerResponse>(legerUrl) : undefined;
-    const cachedRemidi =
-      !force && remidiUrlKnown ? getApiCache<{items: RemidiItem[]}>(remidiUrlKnown) : undefined;
+    const cachedRemidi = !force ? getApiCache<{items: RemidiItem[]}>(remidiUrl) : undefined;
 
     if (cachedLeger) {
       setLeger(cachedLeger);
@@ -89,43 +96,22 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
     setError('');
 
     try {
-      if (remidiUrlKnown) {
-        const [legerRes, remidiRes] = await Promise.all([
-          apiFetchCached<LegerResponse>(legerUrl, {
-            force,
-            onRevalidated: (fresh) => {
-              setLeger(fresh);
-              setKelasList(fresh.accessible_kelas || []);
-            },
-          }),
-          apiFetchCached<{items: RemidiItem[]}>(remidiUrlKnown, {
-            force,
-            onRevalidated: (fresh) => setRemidiList(fresh.items),
-          }),
-        ]);
-        setLeger(legerRes);
-        setKelasList(legerRes.accessible_kelas || []);
-        setSelectedKelas(legerRes.kelas);
-        setRemidiList(remidiRes.items);
-      } else {
-        const legerRes = await apiFetchCached<LegerResponse>(legerUrl, {
+      const [legerRes, remidiRes] = await Promise.all([
+        apiFetchCached<LegerResponse>(legerUrl, {
           force,
           onRevalidated: (fresh) => {
             setLeger(fresh);
             setKelasList(fresh.accessible_kelas || []);
           },
-        });
-        const resolvedKelas = legerRes.kelas;
-        const remidiUrl = `/api/remidi?kelas=${encodeURIComponent(resolvedKelas)}`;
-        const remidiRes = await apiFetchCached<{items: RemidiItem[]}>(remidiUrl, {
+        }),
+        apiFetchCached<{items: RemidiItem[]}>(remidiUrl, {
           force,
           onRevalidated: (fresh) => setRemidiList(fresh.items),
-        });
-        setLeger(legerRes);
-        setKelasList(legerRes.accessible_kelas || []);
-        setSelectedKelas(resolvedKelas);
-        setRemidiList(remidiRes.items);
-      }
+        }),
+      ]);
+      setLeger(legerRes);
+      setKelasList(legerRes.accessible_kelas || []);
+      setRemidiList(remidiRes.items);
     } catch (err) {
       if (!cachedLeger) {
         setLeger(null);
@@ -137,11 +123,17 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
   }, []);
 
   useEffect(() => {
-    void loadData(selectedKelas || undefined, false);
+    void loadData(selectedKelas || 'ALL', false);
   }, [selectedKelas, loadData]);
 
-  const openCellModal = (siswaId: string, siswaNama: string, mapel: MapelItem, cell: LegerCell) => {
-    setSelectedCell({siswaId, siswaNama, mapel, cell});
+  const openCellModal = (
+    siswaId: string,
+    siswaNama: string,
+    siswaKelas: string,
+    mapel: MapelItem,
+    cell: LegerCell
+  ) => {
+    setSelectedCell({siswaId, siswaNama, siswaKelas, mapel, cell});
     setEditSas(cell.sas !== null ? String(cell.sas) : '');
     setEditRt(cell.rt !== null ? String(cell.rt) : '');
     setEditRph(cell.rph !== null ? String(cell.rph) : '');
@@ -151,6 +143,9 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
   const canEditSelectedCellRtRph = useMemo(() => {
     if (!leger || !selectedCell) return false;
     if (selectedCell.mapel.hanya_sas) return false;
+    if (selectedCell.cell.can_edit_rt_rph !== undefined) {
+      return selectedCell.cell.can_edit_rt_rph;
+    }
     return leger.editable_mapel_ids.includes(selectedCell.mapel.id);
   }, [leger, selectedCell]);
 
@@ -190,13 +185,39 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
   const handleExportExcel = async () => {
     if (!leger) return;
     await exportLegerToExcel(leger, remidiList);
-    toast.success(`File Excel Leger Kelas ${leger.kelas} berhasil diunduh.`);
+    toast.success(
+      leger.kelas === 'ALL' || leger.is_all_classes
+        ? 'File Excel Leger Semua Kelas berhasil diunduh.'
+        : `File Excel Leger Kelas ${leger.kelas} berhasil diunduh.`
+    );
   };
 
+  const isAllClasses = selectedKelas === 'ALL' || Boolean(leger?.is_all_classes);
+
+  const filteredStudents = useMemo(() => {
+    if (!leger) return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return leger.students;
+    return leger.students.filter(
+      (st) => st.nama.toLowerCase().includes(q) || st.kelas.toLowerCase().includes(q)
+    );
+  }, [leger, searchQuery]);
+
   const filteredRemidi = useMemo(() => {
-    if (!filterRemidiMapel) return remidiList;
-    return remidiList.filter((r) => r.mapel_id === filterRemidiMapel);
-  }, [remidiList, filterRemidiMapel]);
+    const q = searchQuery.trim().toLowerCase();
+    return remidiList.filter((r) => {
+      if (filterRemidiMapel && r.mapel_id !== filterRemidiMapel) return false;
+      if (
+        q &&
+        !r.siswa_nama.toLowerCase().includes(q) &&
+        !r.kelas.toLowerCase().includes(q) &&
+        !r.mapel_nama.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [remidiList, filterRemidiMapel, searchQuery]);
 
   const effectivePengaturan = useMemo(() => {
     if (!leger?.pengaturan && !pengaturan) return undefined;
@@ -207,12 +228,15 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
   }, [leger?.pengaturan, pengaturan]);
   const canSeeAllMonitoring = hasPermission(user, effectivePengaturan, 'monitoring.kelengkapan_all');
   const isTeacherViewingOwnMapelsOnly =
-    !canSeeAllMonitoring && user.role === 'guru' && leger && user.kelas_wali !== leger.kelas;
+    !canSeeAllMonitoring && user.role === 'guru' && leger && (isAllClasses || user.kelas_wali !== leger.kelas);
   const examCode = getExamShortCode(effectivePengaturan?.judul_sumatif);
-  const effectiveKelasForWa = leger?.kelas || selectedKelas;
+  const effectiveKelasForWa = !isAllClasses
+    ? leger?.kelas || selectedKelas
+    : user.kelas_wali || '';
+  const hasShareWaPerm = hasPermission(user, effectivePengaturan, 'wa.share_rekap_image');
   const canSendClassWa =
     Boolean(effectiveKelasForWa) &&
-    hasPermission(user, effectivePengaturan, 'wa.share_rekap_image') &&
+    hasShareWaPerm &&
     (canSeeAllMonitoring || user.kelas_wali === effectiveKelasForWa);
   const panitiaHasEditableMapels =
     user.role === 'panitia' && Boolean(leger && leger.editable_mapel_ids.length > 0);
@@ -223,12 +247,12 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
       <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-base sm:text-2xl font-bold text-slate-900">
-            Leger & Daftar Remidi
+            Leger &amp; Daftar Remidi
           </h1>
           <div className="mt-1 text-[11px] sm:text-xs text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-1">
             <span>
               {isTeacherViewingOwnMapelsOnly
-                ? 'Menampilkan mata pelajaran yang Anda ampu di kelas ini'
+                ? 'Menampilkan kelas dan mata pelajaran yang terhubung dengan akun Anda'
                 : `Ketuk sel nilai untuk melihat rincian ${examCode}, RT, dan RPH`}
             </span>
             {leger && (
@@ -260,13 +284,25 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
+          <div className="relative flex-1 sm:flex-none sm:w-48">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari siswa / kelas..."
+              className="w-full min-h-[40px] sm:min-h-[44px] pl-8 pr-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-700"
+            />
+          </div>
+
           {kelasList.length > 0 && (
             <select
               value={selectedKelas}
               onChange={(e) => setSelectedKelas(e.target.value)}
-              aria-label="Pilih Kelas"
+              aria-label="Filter Kelas"
               className="flex-1 sm:flex-none min-h-[40px] sm:min-h-[44px] px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-700"
             >
+              <option value="ALL">Semua Kelas ({kelasList.length})</option>
               {kelasList.map((k) => (
                 <option key={k.id} value={k.nama}>
                   Kelas {k.nama}
@@ -276,15 +312,20 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
             </select>
           )}
 
-          {canSendClassWa && (
+          {hasShareWaPerm && (
             <button
               type="button"
-              disabled={!leger}
-              onClick={() => setShowShareWahaModal(true)}
+              disabled={!leger || !canSendClassWa}
+              onClick={() => canSendClassWa && setShowShareWahaModal(true)}
+              title={
+                !canSendClassWa
+                  ? 'Pilih salah satu kelas pada filter untuk membagikan rekap WA per kelas'
+                  : `Bagikan rekap WA Kelas ${effectiveKelasForWa}`
+              }
               className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[44px] px-3 sm:px-3.5 rounded-xl border border-teal-700 bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs sm:text-sm font-semibold disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ImageIcon className="w-4 h-4" />
-              <span>Share WA</span>
+              <span>Share WA{isAllClasses && effectiveKelasForWa ? ` (${effectiveKelasForWa})` : ''}</span>
             </button>
           )}
 
@@ -312,7 +353,7 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Tabel Leger
+            Tabel Leger ({filteredStudents.length})
           </button>
           <button
             type="button"
@@ -323,7 +364,7 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Daftar Remidi ({remidiList.length})
+            Daftar Remidi ({filteredRemidi.length})
           </button>
         </div>
 
@@ -355,17 +396,21 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
         </div>
       ) : !leger ? null : subTab === 'leger' ? (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          {leger.students.length === 0 ? (
+          {filteredStudents.length === 0 ? (
             <div className="p-6 text-center text-xs sm:text-sm text-slate-500">
-              Belum ada siswa terdaftar di kelas {leger.kelas}.
+              {leger.students.length === 0
+                ? isAllClasses
+                  ? 'Belum ada siswa terdaftar.'
+                  : `Belum ada siswa terdaftar di kelas ${leger.kelas}.`
+                : 'Tidak ada siswa yang cocok dengan pencarian.'}
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] sm:text-xs font-semibold text-slate-700">
-                    <th className="py-2.5 px-3 sticky left-0 z-10 bg-slate-50 border-r border-slate-200 min-w-[145px] sm:min-w-[165px]">
-                      Nama Siswa
+                    <th className="py-2.5 px-3 sticky left-0 z-10 bg-slate-50 border-r border-slate-200 min-w-[160px] sm:min-w-[195px]">
+                      {isAllClasses ? 'Siswa & Kelas' : 'Nama Siswa'}
                     </th>
                     {leger.mapel_list.map((m) => (
                       <th
@@ -382,18 +427,32 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-[11px] sm:text-sm">
-                  {leger.students.map((st, idx) => (
+                  {filteredStudents.map((st, idx) => (
                     <tr key={st.siswa_id} className="hover:bg-slate-50/70">
                       <td className="py-2 px-3 sticky left-0 z-10 bg-white border-r border-slate-200 font-medium text-slate-900">
-                        <div className="flex items-baseline gap-1.5 max-w-[155px] sm:max-w-[190px]">
+                        <div className="flex items-baseline gap-1.5 max-w-[175px] sm:max-w-[215px]">
                           <span className="font-mono text-[10px] sm:text-[11px] text-slate-400 tabular-nums shrink-0">
                             {idx + 1}.
                           </span>
-                          <span className="truncate">{st.nama}</span>
+                          <div className="min-w-0">
+                            <div className="truncate">{st.nama}</div>
+                            {isAllClasses && (
+                              <div className="text-[10px] font-semibold text-teal-700 leading-tight">
+                                Kelas {st.kelas}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </td>
                       {leger.mapel_list.map((m) => {
                         const cell = st.nilai_by_mapel[m.id];
+                        if (cell?.hidden) {
+                          return (
+                            <td key={m.id} className="p-1 text-center text-slate-300 font-mono text-xs">
+                              ·
+                            </td>
+                          );
+                        }
                         const isEmpty = !cell || cell.nilai_akhir === null;
                         const isCellRemidi = Boolean(cell && cell.remidi);
 
@@ -401,7 +460,9 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
                           <td key={m.id} className="p-1 text-center">
                             <button
                               type="button"
-                              onClick={() => cell && openCellModal(st.siswa_id, st.nama, m, cell)}
+                              onClick={() =>
+                                cell && openCellModal(st.siswa_id, st.nama, st.kelas, m, cell)
+                              }
                               className={`w-full min-h-[36px] sm:min-h-[40px] px-1.5 rounded-lg font-mono text-xs sm:text-sm font-semibold tabular-nums transition-colors cursor-pointer ${
                                 isCellRemidi
                                   ? 'bg-red-50 text-red-800 border border-red-200 hover:bg-red-100'
@@ -409,7 +470,7 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
                                     ? 'bg-amber-50/70 text-slate-400 border border-amber-200/70 hover:bg-amber-100/70'
                                     : 'text-slate-900 hover:bg-slate-100'
                               }`}
-                              title={`${st.nama} — ${m.nama}`}
+                              title={`${st.nama} (${st.kelas}) — ${m.nama}`}
                             >
                               {isEmpty ? '—' : cell.nilai_akhir}
                               {isCellRemidi ? '*' : ''}
@@ -430,7 +491,7 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
       ) : (
         /* Daftar Remidi */
         <div className="space-y-3">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <select
               value={filterRemidiMapel}
               onChange={(e) => setFilterRemidiMapel(e.target.value)}
@@ -459,8 +520,13 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
                     className="p-3.5 sm:p-4 flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="font-semibold text-xs sm:text-sm text-slate-900 truncate">
-                        {i + 1}. {item.siswa_nama}
+                      <div className="font-semibold text-xs sm:text-sm text-slate-900 flex flex-wrap items-center gap-1.5">
+                        <span className="truncate">
+                          {i + 1}. {item.siswa_nama}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-700">
+                          {item.kelas}
+                        </span>
                       </div>
                       <div className="mt-0.5 text-[11px] sm:text-xs text-slate-500">
                         <span>{item.mapel_nama}</span>
@@ -502,7 +568,7 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="text-[11px] sm:text-xs text-slate-500">
-                  Kelas {selectedKelas} · {selectedCell.mapel.nama} · KKM {selectedCell.mapel.kkm}
+                  Kelas {selectedCell.siswaKelas} · {selectedCell.mapel.nama} · KKM {selectedCell.mapel.kkm}
                 </div>
                 <h3 className="mt-0.5 font-display text-base sm:text-lg font-bold text-slate-900">
                   {selectedCell.siswaNama}

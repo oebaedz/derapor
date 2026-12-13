@@ -63,6 +63,8 @@ export interface KelasItem {
   aktif: boolean;
 }
 
+export type MapelKelompok = 'umum' | 'mulok';
+
 export interface MapelItem {
   id: string;
   nama: string;
@@ -72,6 +74,7 @@ export interface MapelItem {
   urutan: number;
   kkm: number;
   hanya_sas: boolean;
+  kelompok?: MapelKelompok;
   aktif: boolean;
 }
 
@@ -201,6 +204,8 @@ export interface LegerCell {
   nilai_akhir: number | null;
   remidi: boolean;
   input_lengkap: boolean;
+  can_edit_rt_rph?: boolean;
+  hidden?: boolean;
 }
 
 export interface LegerStudentRow {
@@ -214,6 +219,7 @@ export interface LegerStudentRow {
 
 export interface LegerResponse {
   kelas: string;
+  is_all_classes?: boolean;
   pengaturan: PengaturanData;
   mapel_list: MapelItem[];
   students: LegerStudentRow[];
@@ -427,7 +433,41 @@ export interface RaporCatatanItem {
   izin: number;
   tanpa_keterangan: number;
   catatan_wali: string;
+  keputusan_naik?: string;
   updated_at?: string;
+}
+
+export type RaporKelasStatusType = 'draft' | 'siap_cetak' | 'sudah_dicetak';
+
+export interface RaporKelasStatusItem {
+  kelas: string;
+  status: RaporKelasStatusType;
+  disahkan_oleh?: string | null;
+  disahkan_oleh_nama?: string;
+  disahkan_pada?: string | null;
+  dicetak_oleh?: string | null;
+  dicetak_oleh_nama?: string;
+  dicetak_pada?: string | null;
+  updated_at?: string;
+}
+
+export type ActivityLogKategori = 'nilai' | 'rapor_status' | 'identitas' | 'pengaturan';
+
+export interface ActivityLogItem {
+  id: string;
+  kategori: ActivityLogKategori;
+  aksi: string;
+  pelaku_id: string | null;
+  pelaku_nama: string;
+  pelaku_role: string;
+  kelas: string;
+  siswa_id: string | null;
+  siswa_nama: string;
+  mapel_id: string | null;
+  mapel_nama: string;
+  ringkasan: string;
+  detail: Record<string, unknown>;
+  dibuat_pada: string;
 }
 
 export interface ProgramKelasItem {
@@ -496,6 +536,9 @@ export interface RaporKelasResponse {
   kanvas_mentors_by_kelas?: Record<string, string[]>;
   ekskul: RaporEkskulItem[];
   catatan: RaporCatatanItem[];
+  kelas_status?: RaporKelasStatusItem | null;
+  status_migration_required?: boolean;
+  keputusan_migration_required?: boolean;
   migration_required: boolean;
 }
 

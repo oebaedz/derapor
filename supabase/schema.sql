@@ -24,6 +24,7 @@ create table if not exists public.smf_mapel (
   urutan integer not null default 0,
   kkm integer not null default 75 check (kkm >= 0 and kkm <= 100),
   hanya_sas boolean not null default false,
+  kelompok text not null default 'umum' check (kelompok in ('umum', 'mulok')),
   aktif boolean not null default true,
   created_at timestamptz not null default now()
 );
@@ -31,6 +32,7 @@ create table if not exists public.smf_mapel (
 alter table public.smf_mapel add column if not exists nama_rapor text not null default '';
 alter table public.smf_mapel add column if not exists tanggal_ujian text not null default '';
 alter table public.smf_mapel add column if not exists deadline_rt_rph text not null default '';
+alter table public.smf_mapel add column if not exists kelompok text not null default 'umum';
 
 -- 3. Tabel Profiles (Admin, Guru & Panitia)
 create table if not exists public.smf_profiles (
@@ -268,8 +270,43 @@ create table if not exists public.smf_rapor_catatan (
   izin integer not null default 0 check (izin >= 0),
   tanpa_keterangan integer not null default 0 check (tanpa_keterangan >= 0),
   catatan_wali text not null default '',
+  keputusan_naik text not null default '',
   diubah_oleh uuid references public.smf_profiles(id) on delete set null,
   updated_at timestamptz not null default now()
+);
+
+alter table public.smf_rapor_catatan
+  add column if not exists keputusan_naik text not null default '';
+
+-- 8e-2. Tabel Status Pengesahan & Cetak Rapor per Kelas
+create table if not exists public.smf_rapor_status_kelas (
+  kelas text primary key references public.smf_kelas(nama) on update cascade on delete cascade,
+  status text not null default 'draft' check (status in ('draft', 'siap_cetak', 'sudah_dicetak')),
+  disahkan_oleh uuid references public.smf_profiles(id) on delete set null,
+  disahkan_oleh_nama text not null default '',
+  disahkan_pada timestamptz,
+  dicetak_oleh uuid references public.smf_profiles(id) on delete set null,
+  dicetak_oleh_nama text not null default '',
+  dicetak_pada timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+-- 8h. Tabel Log Aktivitas / Riwayat Perubahan Nilai & Rapor
+create table if not exists public.smf_activity_logs (
+  id uuid primary key default gen_random_uuid(),
+  kategori text not null check (kategori in ('nilai', 'rapor_status', 'identitas', 'pengaturan')),
+  aksi text not null,
+  pelaku_id uuid references public.smf_profiles(id) on delete set null,
+  pelaku_nama text not null,
+  pelaku_role text not null default '',
+  kelas text not null default '',
+  siswa_id uuid references public.smf_siswa(id) on delete set null,
+  siswa_nama text not null default '',
+  mapel_id uuid references public.smf_mapel(id) on delete set null,
+  mapel_nama text not null default '',
+  ringkasan text not null,
+  detail jsonb not null default '{}'::jsonb,
+  dibuat_pada timestamptz not null default now()
 );
 
 -- 8f. Tabel Tujuan Pembelajaran (TP) per Kelas x Mapel (Fase 2)
@@ -353,6 +390,15 @@ create index if not exists idx_smf_rapor_capaian_siswa
 
 create index if not exists idx_smf_rapor_capaian_mapel
   on public.smf_rapor_capaian_mapel (mapel_id);
+
+create index if not exists idx_smf_activity_logs_dibuat_pada
+  on public.smf_activity_logs (dibuat_pada desc);
+
+create index if not exists idx_smf_activity_logs_kategori
+  on public.smf_activity_logs (kategori, dibuat_pada desc);
+
+create index if not exists idx_smf_activity_logs_kelas
+  on public.smf_activity_logs (kelas, dibuat_pada desc);
 
 -- 10. View Nilai Akhir & Status Remidi (Terhitung Otomatis)
 create or replace view public.smf_v_nilai_akhir
@@ -549,5 +595,21 @@ alter table public.smf_mentor_kanvas enable row level security;
 drop policy if exists "Service role full access smf_mentor_kanvas" on public.smf_mentor_kanvas;
 create policy "Service role full access smf_mentor_kanvas"
   on public.smf_mentor_kanvas for all
+  using (auth.role() = 'service_role')
+  with check (auth.role() = 'service_role');
+
+alter table public.smf_rapor_status_kelas enable row level security;
+
+drop policy if exists "Service role full access smf_rapor_status_kelas" on public.smf_rapor_status_kelas;
+create policy "Service role full access smf_rapor_status_kelas"
+  on public.smf_rapor_status_kelas for all
+  using (auth.role() = 'service_role')
+  with check (auth.role() = 'service_role');
+
+alter table public.smf_activity_logs enable row level security;
+
+drop policy if exists "Service role full access smf_activity_logs" on public.smf_activity_logs;
+create policy "Service role full access smf_activity_logs"
+  on public.smf_activity_logs for all
   using (auth.role() = 'service_role')
   with check (auth.role() = 'service_role');

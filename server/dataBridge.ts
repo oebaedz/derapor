@@ -1,4 +1,6 @@
 import type {
+  ActivityLogItem,
+  ActivityLogKategori,
   GuruMapelMapping,
   KelasItem,
   MapelItem,
@@ -8,6 +10,8 @@ import type {
   RaporCapaianMapelItem,
   RaporCatatanItem,
   RaporEkskulItem,
+  RaporKelasStatusItem,
+  RaporKelasStatusType,
   RaporProfilLulusanItem,
   RaporProgramItem,
   RaporProgramNama,
@@ -309,8 +313,18 @@ export async function dbReorderKelas(orderedIds: string[]): Promise<void> {
 
 const MAPEL_BASE_COLS = 'id, nama, urutan, kkm, hanya_sas, aktif';
 const MAPEL_RAPOR_COLS = 'id, nama, nama_rapor, urutan, kkm, hanya_sas, aktif';
-const MAPEL_FULL_COLS =
+const MAPEL_DEADLINE_COLS =
   'id, nama, nama_rapor, tanggal_ujian, deadline_rt_rph, urutan, kkm, hanya_sas, aktif';
+const MAPEL_FULL_COLS =
+  'id, nama, nama_rapor, tanggal_ujian, deadline_rt_rph, urutan, kkm, hanya_sas, kelompok, aktif';
+
+export function normalizeMapelKelompok(raw: unknown): 'umum' | 'mulok' {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'mulok' || s === 'muatan lokal' || s === 'muatan_lokal' || s === 'b') {
+    return 'mulok';
+  }
+  return 'umum';
+}
 
 function normalizeMapelRow(row: Partial<MapelItem> & {id: string; nama: string}): MapelItem {
   return {
@@ -322,6 +336,7 @@ function normalizeMapelRow(row: Partial<MapelItem> & {id: string; nama: string})
     urutan: Number(row.urutan ?? 0),
     kkm: Number(row.kkm ?? 75),
     hanya_sas: Boolean(row.hanya_sas),
+    kelompok: normalizeMapelKelompok(row.kelompok),
     aktif: Boolean(row.aktif ?? true),
   };
 }
@@ -332,6 +347,7 @@ export async function dbListMapelWithMeta(
   rows: MapelItem[];
   migration_required: boolean;
   deadline_migration_required: boolean;
+  kelompok_migration_required: boolean;
 }> {
   const supabase = requireSupabase();
   let q = supabase.from(SB_TABLES.mapel).select(MAPEL_FULL_COLS);
@@ -339,6 +355,25 @@ export async function dbListMapelWithMeta(
   const {data, error} = await q.order('urutan', {ascending: true}).order('nama', {ascending: true});
   if (error) {
     if (isMissingColumnError(error.message)) {
+      let deadlineQ = supabase.from(SB_TABLES.mapel).select(MAPEL_DEADLINE_COLS);
+      if (activeOnly) deadlineQ = deadlineQ.eq('aktif', true);
+      const deadlineRes = await deadlineQ
+        .order('urutan', {ascending: true})
+        .order('nama', {ascending: true});
+      if (!deadlineRes.error) {
+        return {
+          rows: (
+            (deadlineRes.data || []) as Array<Partial<MapelItem> & {id: string; nama: string}>
+          ).map(normalizeMapelRow),
+          migration_required: false,
+          deadline_migration_required: false,
+          kelompok_migration_required: true,
+        };
+      }
+      if (!isMissingColumnError(deadlineRes.error.message)) {
+        throw new Error(deadlineRes.error.message);
+      }
+
       let raporQ = supabase.from(SB_TABLES.mapel).select(MAPEL_RAPOR_COLS);
       if (activeOnly) raporQ = raporQ.eq('aktif', true);
       const raporRes = await raporQ
@@ -351,6 +386,7 @@ export async function dbListMapelWithMeta(
           ).map(normalizeMapelRow),
           migration_required: false,
           deadline_migration_required: true,
+          kelompok_migration_required: true,
         };
       }
       if (!isMissingColumnError(raporRes.error.message)) {
@@ -369,6 +405,7 @@ export async function dbListMapelWithMeta(
         ),
         migration_required: true,
         deadline_migration_required: true,
+        kelompok_migration_required: true,
       };
     }
     throw new Error(error.message);
@@ -379,6 +416,7 @@ export async function dbListMapelWithMeta(
     ),
     migration_required: false,
     deadline_migration_required: false,
+    kelompok_migration_required: false,
   };
 }
 
@@ -397,6 +435,17 @@ export async function dbGetMapelById(id: string): Promise<MapelItem | null> {
     .maybeSingle();
   if (error) {
     if (isMissingColumnError(error.message)) {
+      const deadlineRes = await supabase
+        .from(SB_TABLES.mapel)
+        .select(MAPEL_DEADLINE_COLS)
+        .eq('id', id)
+        .eq('aktif', true)
+        .maybeSingle();
+      if (!deadlineRes.error) {
+        return deadlineRes.data
+          ? normalizeMapelRow(deadlineRes.data as Partial<MapelItem> & {id: string; nama: string})
+          : null;
+      }
       const raporRes = await supabase
         .from(SB_TABLES.mapel)
         .select(MAPEL_RAPOR_COLS)
@@ -432,6 +481,7 @@ export async function dbUpsertMapel(payload: {
   urutan: number;
   kkm: number;
   hanya_sas: boolean;
+  kelompok?: 'umum' | 'mulok';
 }): Promise<MapelItem> {
   const supabase = requireSupabase();
   const cleanNamaRapor = typeof payload.nama_rapor === 'string' ? payload.nama_rapor.trim() : '';
@@ -441,6 +491,8 @@ export async function dbUpsertMapel(payload: {
     payload.deadline_rt_rph !== undefined
       ? normalizeDeadlineInput(payload.deadline_rt_rph)
       : undefined;
+  const cleanKelompok =
+    payload.kelompok !== undefined ? normalizeMapelKelompok(payload.kelompok) : undefined;
   const upsertRow: Record<string, unknown> = {
     nama: payload.nama,
     urutan: payload.urutan,
@@ -457,6 +509,9 @@ export async function dbUpsertMapel(payload: {
   if (cleanDeadline !== undefined) {
     upsertRow.deadline_rt_rph = cleanDeadline;
   }
+  if (cleanKelompok !== undefined) {
+    upsertRow.kelompok = cleanKelompok;
+  }
   const {data, error} = await supabase
     .from(SB_TABLES.mapel)
     .upsert(upsertRow, {onConflict: 'nama'})
@@ -465,6 +520,11 @@ export async function dbUpsertMapel(payload: {
   if (error) {
     if (isMissingColumnError(error.message)) {
       const msgLower = error.message.toLowerCase();
+      if (msgLower.includes('kelompok') && cleanKelompok === 'mulok') {
+        throw new Error(
+          'Kolom kelompok mapel (Mulok) belum ada di database. Silakan jalankan supabase/migrations/20261213_mapel_mulok.sql di Supabase SQL Editor.'
+        );
+      }
       if (
         (msgLower.includes('tanggal_ujian') || msgLower.includes('deadline_rt_rph')) &&
         (cleanTanggalUjian || cleanDeadline)
@@ -477,6 +537,19 @@ export async function dbUpsertMapel(payload: {
         throw new Error(
           'Kolom nama_rapor belum ada di database. Silakan jalankan supabase/migrations/20261210_mapel_nama_rapor.sql di Supabase SQL Editor.'
         );
+      }
+      const {kelompok: _ignoredKelompok, ...withoutKelompok} = upsertRow;
+      if (msgLower.includes('kelompok')) {
+        const retryWithoutKelompok = await supabase
+          .from(SB_TABLES.mapel)
+          .upsert(withoutKelompok, {onConflict: 'nama'})
+          .select('*')
+          .single();
+        if (!retryWithoutKelompok.error) {
+          return normalizeMapelRow(
+            retryWithoutKelompok.data as Partial<MapelItem> & {id: string; nama: string}
+          );
+        }
       }
       const fallback = await supabase
         .from(SB_TABLES.mapel)
@@ -512,6 +585,9 @@ export async function dbUpdateMapel(id: string, updates: Partial<MapelItem>): Pr
   if (cleanUpdates.deadline_rt_rph !== undefined) {
     cleanUpdates.deadline_rt_rph = normalizeDeadlineInput(cleanUpdates.deadline_rt_rph);
   }
+  if (cleanUpdates.kelompok !== undefined) {
+    cleanUpdates.kelompok = normalizeMapelKelompok(cleanUpdates.kelompok);
+  }
   const {data, error} = await supabase
     .from(SB_TABLES.mapel)
     .update(cleanUpdates)
@@ -521,6 +597,11 @@ export async function dbUpdateMapel(id: string, updates: Partial<MapelItem>): Pr
   if (error) {
     if (isMissingColumnError(error.message)) {
       const msgLower = error.message.toLowerCase();
+      if (msgLower.includes('kelompok') && cleanUpdates.kelompok === 'mulok') {
+        throw new Error(
+          'Kolom kelompok mapel (Mulok) belum ada di database. Silakan jalankan supabase/migrations/20261213_mapel_mulok.sql di Supabase SQL Editor.'
+        );
+      }
       if (msgLower.includes('tanggal_ujian') || msgLower.includes('deadline_rt_rph')) {
         if (
           (cleanUpdates.tanggal_ujian !== undefined && cleanUpdates.tanggal_ujian !== '') ||
@@ -544,8 +625,23 @@ export async function dbUpdateMapel(id: string, updates: Partial<MapelItem>): Pr
         nama_rapor: _ignoredRapor,
         tanggal_ujian: _ignoredTgl,
         deadline_rt_rph: _ignoredDl,
+        kelompok: _ignoredKelompok,
         ...restUpdates
       } = cleanUpdates;
+      if (msgLower.includes('kelompok')) {
+        const {kelompok: _dropK, ...withoutKelompok} = cleanUpdates;
+        const retryWithoutKelompok = await supabase
+          .from(SB_TABLES.mapel)
+          .update(withoutKelompok)
+          .eq('id', id)
+          .select('*')
+          .single();
+        if (!retryWithoutKelompok.error) {
+          return normalizeMapelRow(
+            retryWithoutKelompok.data as Partial<MapelItem> & {id: string; nama: string}
+          );
+        }
+      }
       const fallback = await supabase
         .from(SB_TABLES.mapel)
         .update(restUpdates)
@@ -1399,6 +1495,7 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
   program_unggulan: RaporProgramItem[];
   ekskul: RaporEkskulItem[];
   catatan: RaporCatatanItem[];
+  keputusan_migration_required?: boolean;
   migration_required: boolean;
 }> {
   if (siswaIds.length === 0) {
@@ -1407,12 +1504,13 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
       program_unggulan: [],
       ekskul: [],
       catatan: [],
+      keputusan_migration_required: false,
       migration_required: false,
     };
   }
   const supabase = requireSupabase();
   try {
-    const [pRes, progResRaw, eksRes, catRes] = await Promise.all([
+    const [pRes, progResRaw, eksRes, catResRaw] = await Promise.all([
       supabase
         .from(SB_TABLES.rapor_profil_lulusan)
         .select('id, siswa_id, dimensi_kode, predikat, deskripsi, updated_at')
@@ -1431,7 +1529,9 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
         .order('urutan', {ascending: true}),
       supabase
         .from(SB_TABLES.rapor_catatan)
-        .select('id, siswa_id, sakit, izin, tanpa_keterangan, catatan_wali, updated_at')
+        .select(
+          'id, siswa_id, sakit, izin, tanpa_keterangan, catatan_wali, keputusan_naik, updated_at'
+        )
         .in('siswa_id', siswaIds),
     ]);
 
@@ -1443,6 +1543,16 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
         .in('siswa_id', siswaIds)) as unknown as typeof progResRaw;
     }
 
+    let catRes = catResRaw;
+    let keputusanMigrationRequired = false;
+    if (catRes.error && isMissingColumnError(catRes.error.message)) {
+      keputusanMigrationRequired = true;
+      catRes = (await supabase
+        .from(SB_TABLES.rapor_catatan)
+        .select('id, siswa_id, sakit, izin, tanpa_keterangan, catatan_wali, updated_at')
+        .in('siswa_id', siswaIds)) as unknown as typeof catResRaw;
+    }
+
     const firstError = pRes.error || progRes.error || eksRes.error || catRes.error;
     if (firstError) {
       if (isMissingRelationError(firstError.message)) {
@@ -1451,6 +1561,7 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
           program_unggulan: [],
           ekskul: [],
           catatan: [],
+          keputusan_migration_required: false,
           migration_required: true,
         };
       }
@@ -1462,6 +1573,7 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
       program_unggulan: (progRes.data || []) as RaporProgramItem[],
       ekskul: (eksRes.data || []) as RaporEkskulItem[],
       catatan: (catRes.data || []) as RaporCatatanItem[],
+      keputusan_migration_required: keputusanMigrationRequired,
       migration_required: false,
     };
   } catch (err) {
@@ -1472,6 +1584,7 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
         program_unggulan: [],
         ekskul: [],
         catatan: [],
+        keputusan_migration_required: false,
         migration_required: true,
       };
     }
@@ -1497,7 +1610,13 @@ export async function dbSaveRaporSiswa(params: {
     } | null;
   };
   ekskul?: Array<{nama_ekskul: string; predikat: string; keterangan: string}>;
-  catatan?: {sakit: number; izin: number; tanpa_keterangan: number; catatan_wali: string};
+  catatan?: {
+    sakit: number;
+    izin: number;
+    tanpa_keterangan: number;
+    catatan_wali: string;
+    keputusan_naik?: string;
+  };
 }): Promise<{
   profil_lulusan: RaporProfilLulusanItem[];
   program_unggulan: RaporProgramItem[];
@@ -1645,6 +1764,7 @@ export async function dbSaveRaporSiswa(params: {
   }
 
   if (params.catatan) {
+    const keputusanClean = (params.catatan.keputusan_naik || '').trim().slice(0, 160);
     const {error} = await supabase.from(SB_TABLES.rapor_catatan).upsert(
       {
         siswa_id: siswaId,
@@ -1652,12 +1772,36 @@ export async function dbSaveRaporSiswa(params: {
         izin: Math.max(0, Math.round(params.catatan.izin || 0)),
         tanpa_keterangan: Math.max(0, Math.round(params.catatan.tanpa_keterangan || 0)),
         catatan_wali: params.catatan.catatan_wali.trim(),
+        keputusan_naik: keputusanClean,
         diubah_oleh: userId,
         updated_at: nowIso,
       },
       {onConflict: 'siswa_id'}
     );
-    if (error) throwIfMissingTable(error.message);
+    if (error) {
+      if (isMissingColumnError(error.message)) {
+        if (keputusanClean) {
+          throw new Error(
+            'Kolom keputusan_naik belum ada di database. Jalankan supabase/migrations/20261212_rapor_cetak_audit_log.sql di Supabase SQL Editor.'
+          );
+        }
+        const {error: fallbackErr} = await supabase.from(SB_TABLES.rapor_catatan).upsert(
+          {
+            siswa_id: siswaId,
+            sakit: Math.max(0, Math.round(params.catatan.sakit || 0)),
+            izin: Math.max(0, Math.round(params.catatan.izin || 0)),
+            tanpa_keterangan: Math.max(0, Math.round(params.catatan.tanpa_keterangan || 0)),
+            catatan_wali: params.catatan.catatan_wali.trim(),
+            diubah_oleh: userId,
+            updated_at: nowIso,
+          },
+          {onConflict: 'siswa_id'}
+        );
+        if (fallbackErr) throwIfMissingTable(fallbackErr.message);
+      } else {
+        throwIfMissingTable(error.message);
+      }
+    }
   }
 
   const bundle = await dbGetRaporKelasBundle([siswaId]);
@@ -1676,27 +1820,51 @@ export async function dbBatchSaveRaporAbsensiCatatan(
     izin: number;
     tanpa_keterangan: number;
     catatan_wali: string;
+    keputusan_naik?: string;
   }>,
   userId: string
 ): Promise<void> {
   if (rows.length === 0) return;
   const supabase = requireSupabase();
   const nowIso = new Date().toISOString();
+  const hasKeputusan = rows.some((r) => Boolean((r.keputusan_naik || '').trim()));
   const payload = rows.map((r) => ({
     siswa_id: r.siswa_id,
     sakit: Math.max(0, Math.round(r.sakit || 0)),
     izin: Math.max(0, Math.round(r.izin || 0)),
     tanpa_keterangan: Math.max(0, Math.round(r.tanpa_keterangan || 0)),
     catatan_wali: (r.catatan_wali || '').trim(),
+    keputusan_naik: (r.keputusan_naik || '').trim().slice(0, 160),
     diubah_oleh: userId,
     updated_at: nowIso,
   }));
   const CHUNK_SIZE = 200;
   for (let i = 0; i < payload.length; i += CHUNK_SIZE) {
+    const slice = payload.slice(i, i + CHUNK_SIZE);
     const {error} = await supabase
       .from(SB_TABLES.rapor_catatan)
-      .upsert(payload.slice(i, i + CHUNK_SIZE), {onConflict: 'siswa_id'});
+      .upsert(slice, {onConflict: 'siswa_id'});
     if (error) {
+      if (isMissingColumnError(error.message)) {
+        if (hasKeputusan) {
+          throw new Error(
+            'Kolom keputusan_naik belum ada di database. Jalankan supabase/migrations/20261212_rapor_cetak_audit_log.sql di Supabase SQL Editor.'
+          );
+        }
+        const stripped = slice.map(({keputusan_naik: _k, ...rest}) => rest);
+        const {error: fallbackErr} = await supabase
+          .from(SB_TABLES.rapor_catatan)
+          .upsert(stripped, {onConflict: 'siswa_id'});
+        if (fallbackErr) {
+          if (isMissingRelationError(fallbackErr.message)) {
+            throw new Error(
+              'Tabel rapor (smf_rapor_*) belum dibuat di database. Jalankan supabase/migrations/20261208_rapor_fase1_fase3.sql di Supabase SQL Editor.'
+            );
+          }
+          throw new Error(fallbackErr.message);
+        }
+        continue;
+      }
       if (isMissingRelationError(error.message)) {
         throw new Error(
           'Tabel rapor (smf_rapor_*) belum dibuat di database. Jalankan supabase/migrations/20261208_rapor_fase1_fase3.sql di Supabase SQL Editor.'
@@ -2570,6 +2738,181 @@ export async function dbListCapaianSummary(params?: {
     throw err;
   }
 }
+
+export async function dbGetRaporKelasStatus(kelas: string): Promise<{
+  item: RaporKelasStatusItem | null;
+  migration_required: boolean;
+}> {
+  if (!kelas) return {item: null, migration_required: false};
+  const supabase = requireSupabase();
+  const {data, error} = await supabase
+    .from(SB_TABLES.rapor_status_kelas)
+    .select(
+      'kelas, status, disahkan_oleh, disahkan_oleh_nama, disahkan_pada, dicetak_oleh, dicetak_oleh_nama, dicetak_pada, updated_at'
+    )
+    .eq('kelas', kelas)
+    .maybeSingle();
+
+  if (error) {
+    if (isMissingRelationError(error.message)) {
+      return {item: null, migration_required: true};
+    }
+    throw new Error(error.message);
+  }
+  if (!data) return {item: null, migration_required: false};
+  return {item: data as RaporKelasStatusItem, migration_required: false};
+}
+
+export async function dbUpsertRaporKelasStatus(params: {
+  kelas: string;
+  status: RaporKelasStatusType;
+  userId: string;
+  userName: string;
+}): Promise<RaporKelasStatusItem> {
+  const supabase = requireSupabase();
+  const nowIso = new Date().toISOString();
+  const existing = await dbGetRaporKelasStatus(params.kelas);
+  if (existing.migration_required) {
+    throw new Error(
+      'Tabel status rapor kelas belum dibuat di database. Jalankan supabase/migrations/20261212_rapor_cetak_audit_log.sql di Supabase SQL Editor.'
+    );
+  }
+
+  const row: Record<string, unknown> = {
+    kelas: params.kelas,
+    status: params.status,
+    updated_at: nowIso,
+  };
+
+  if (params.status === 'draft') {
+    row.disahkan_oleh = null;
+    row.disahkan_oleh_nama = '';
+    row.disahkan_pada = null;
+    row.dicetak_oleh = existing.item?.dicetak_oleh ?? null;
+    row.dicetak_oleh_nama = existing.item?.dicetak_oleh_nama ?? '';
+    row.dicetak_pada = existing.item?.dicetak_pada ?? null;
+  } else if (params.status === 'siap_cetak') {
+    row.disahkan_oleh = params.userId;
+    row.disahkan_oleh_nama = params.userName;
+    row.disahkan_pada = nowIso;
+    row.dicetak_oleh = existing.item?.dicetak_oleh ?? null;
+    row.dicetak_oleh_nama = existing.item?.dicetak_oleh_nama ?? '';
+    row.dicetak_pada = existing.item?.dicetak_pada ?? null;
+  } else {
+    row.disahkan_oleh = existing.item?.disahkan_oleh || params.userId;
+    row.disahkan_oleh_nama = existing.item?.disahkan_oleh_nama || params.userName;
+    row.disahkan_pada = existing.item?.disahkan_pada || nowIso;
+    row.dicetak_oleh = params.userId;
+    row.dicetak_oleh_nama = params.userName;
+    row.dicetak_pada = nowIso;
+  }
+
+  const {data, error} = await supabase
+    .from(SB_TABLES.rapor_status_kelas)
+    .upsert(row, {onConflict: 'kelas'})
+    .select(
+      'kelas, status, disahkan_oleh, disahkan_oleh_nama, disahkan_pada, dicetak_oleh, dicetak_oleh_nama, dicetak_pada, updated_at'
+    )
+    .single();
+
+  if (error) {
+    if (isMissingRelationError(error.message)) {
+      throw new Error(
+        'Tabel status rapor kelas belum dibuat di database. Jalankan supabase/migrations/20261212_rapor_cetak_audit_log.sql di Supabase SQL Editor.'
+      );
+    }
+    throw new Error(error.message);
+  }
+  return data as RaporKelasStatusItem;
+}
+
+export async function dbAppendActivityLog(entry: {
+  kategori: ActivityLogKategori;
+  aksi: string;
+  pelaku_id: string | null;
+  pelaku_nama: string;
+  pelaku_role?: string;
+  kelas?: string;
+  siswa_id?: string | null;
+  siswa_nama?: string;
+  mapel_id?: string | null;
+  mapel_nama?: string;
+  ringkasan: string;
+  detail?: Record<string, unknown>;
+}): Promise<void> {
+  try {
+    const supabase = requireSupabase();
+    const {error} = await supabase.from(SB_TABLES.activity_logs).insert({
+      kategori: entry.kategori,
+      aksi: entry.aksi,
+      pelaku_id: entry.pelaku_id || null,
+      pelaku_nama: entry.pelaku_nama,
+      pelaku_role: entry.pelaku_role || '',
+      kelas: entry.kelas || '',
+      siswa_id: entry.siswa_id || null,
+      siswa_nama: entry.siswa_nama || '',
+      mapel_id: entry.mapel_id || null,
+      mapel_nama: entry.mapel_nama || '',
+      ringkasan: entry.ringkasan,
+      detail: entry.detail || {},
+    });
+    if (error && !isMissingRelationError(error.message)) {
+      console.error('Failed to append activity log:', error.message);
+    }
+  } catch (err) {
+    console.error('Activity log insert warning:', err);
+  }
+}
+
+export async function dbListActivityLogs(params?: {
+  kategori?: ActivityLogKategori;
+  kelas?: string;
+  search?: string;
+  limit?: number;
+}): Promise<{
+  logs: ActivityLogItem[];
+  migration_required: boolean;
+}> {
+  const supabase = requireSupabase();
+  const limit = Math.min(300, Math.max(10, params?.limit ?? 150));
+  let q = supabase
+    .from(SB_TABLES.activity_logs)
+    .select(
+      'id, kategori, aksi, pelaku_id, pelaku_nama, pelaku_role, kelas, siswa_id, siswa_nama, mapel_id, mapel_nama, ringkasan, detail, dibuat_pada'
+    )
+    .order('dibuat_pada', {ascending: false})
+    .limit(limit);
+
+  if (params?.kategori) {
+    q = q.eq('kategori', params.kategori);
+  }
+  if (params?.kelas) {
+    q = q.eq('kelas', params.kelas);
+  }
+  const searchClean = (params?.search || '').trim();
+  if (searchClean) {
+    const safe = searchClean.replace(/[,%()]/g, ' ').trim();
+    if (safe) {
+      q = q.or(
+        `pelaku_nama.ilike.%${safe}%,siswa_nama.ilike.%${safe}%,mapel_nama.ilike.%${safe}%,ringkasan.ilike.%${safe}%`
+      );
+    }
+  }
+
+  const {data, error} = await q;
+  if (error) {
+    if (isMissingRelationError(error.message)) {
+      return {logs: [], migration_required: true};
+    }
+    throw new Error(error.message);
+  }
+
+  return {
+    logs: (data || []) as ActivityLogItem[],
+    migration_required: false,
+  };
+}
+
 
 
 

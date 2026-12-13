@@ -19,6 +19,8 @@ export const SB_TABLES = {
   rapor_catatan: 'smf_rapor_catatan',
   tujuan_pembelajaran: 'smf_tujuan_pembelajaran',
   rapor_capaian_mapel: 'smf_rapor_capaian_mapel',
+  rapor_status_kelas: 'smf_rapor_status_kelas',
+  activity_logs: 'smf_activity_logs',
 } as const;
 
 let cachedClient: SupabaseClient | null = null;

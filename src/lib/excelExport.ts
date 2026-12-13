@@ -5,6 +5,7 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
   const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
   const examCode = getExamShortCode(leger.pengaturan?.judul_sumatif);
+  const isAllClasses = leger.kelas === 'ALL' || Boolean(leger.is_all_classes);
 
   // Sheet 1: Leger Nilai Akhir
   const legerHeaders = [
@@ -17,12 +18,14 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
   const legerRows = leger.students.map((st, idx) => {
     const mapelVals = leger.mapel_list.map((m) => {
       const c = st.nilai_by_mapel[m.id];
-      return c && c.nilai_akhir !== null ? c.nilai_akhir : '';
+      if (!c || c.hidden) return '';
+      return c.nilai_akhir !== null ? c.nilai_akhir : '';
     });
     return [idx + 1, st.kelas, st.nama, ...mapelVals, `${st.terisi_mapel}/${st.total_mapel}`];
   });
   const wsLeger = XLSX.utils.aoa_to_sheet([legerHeaders, ...legerRows]);
-  XLSX.utils.book_append_sheet(wb, wsLeger, `Leger ${leger.kelas}`.slice(0, 31));
+  const legerSheetName = isAllClasses ? 'Leger Semua Kelas' : `Leger ${leger.kelas}`.slice(0, 31);
+  XLSX.utils.book_append_sheet(wb, wsLeger, legerSheetName);
 
   // Sheet 2: Rincian Ujian / RT / RPH
   const detailHeaders = [
@@ -42,6 +45,7 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
   for (const st of leger.students) {
     for (const m of leger.mapel_list) {
       const c = st.nilai_by_mapel[m.id];
+      if (c?.hidden) continue;
       const ket = !c || c.nilai_akhir === null ? 'Belum Lengkap' : c.remidi ? 'Remidi' : 'Tuntas';
       detailRows.push([
         rowCounter++,
@@ -62,7 +66,7 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
 
   // Sheet 3: Daftar Remidi
   const remidiHeaders = ['No', 'Kelas', 'Nama Siswa', 'Mata Pelajaran', 'Nilai Akhir', 'KKM'];
-  const classRemidi = remidiItems.filter((r) => r.kelas === leger.kelas);
+  const classRemidi = isAllClasses ? remidiItems : remidiItems.filter((r) => r.kelas === leger.kelas);
   const remidiRows = classRemidi.map((r, i) => [
     i + 1,
     r.kelas,
@@ -74,6 +78,8 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
   const wsRemidi = XLSX.utils.aoa_to_sheet([remidiHeaders, ...remidiRows]);
   XLSX.utils.book_append_sheet(wb, wsRemidi, 'Daftar Remidi');
 
-  const filename = `Leger_Nilai_${leger.kelas.replace(/\s+/g, '_')}.xlsx`;
+  const filename = isAllClasses
+    ? 'Leger_Nilai_Semua_Kelas.xlsx'
+    : `Leger_Nilai_${leger.kelas.replace(/\s+/g, '_')}.xlsx`;
   XLSX.writeFile(wb, filename);
 }

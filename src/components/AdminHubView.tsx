@@ -11,12 +11,14 @@ import {
   EyeOff,
   FileText,
   GripVertical,
+  History,
   ImagePlus,
   KeyRound,
   Lock,
   LockOpen,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
@@ -51,6 +53,8 @@ import {
 import type {
   AccessGroupKey,
   AccountPermissionOverride,
+  ActivityLogItem,
+  ActivityLogKategori,
   GuruMapelMapping,
   KelasItem,
   MapelItem,
@@ -83,6 +87,7 @@ type AdminSubTab =
   | 'pemetaan'
   | 'waha'
   | 'akses'
+  | 'log'
   | 'profil';
 type AdminGroupTab = 'akademik' | 'program' | 'guru' | 'pengaturan';
 
@@ -160,6 +165,7 @@ export function AdminHubView({
   const [identitasMigrationRequired, setIdentitasMigrationRequired] = useState(false);
   const [mapelMigrationRequired, setMapelMigrationRequired] = useState(false);
   const [deadlineMigrationRequired, setDeadlineMigrationRequired] = useState(false);
+  const [kelompokMigrationRequired, setKelompokMigrationRequired] = useState(false);
   const [profileMigrationRequired, setProfileMigrationRequired] = useState(false);
   const [overrideMigrationRequired, setOverrideMigrationRequired] = useState(false);
 
@@ -247,11 +253,13 @@ export function AdminHubView({
   const [newMapelNamaRapor, setNewMapelNamaRapor] = useState('');
   const [newMapelKkm, setNewMapelKkm] = useState('75');
   const [newMapelHanyaSas, setNewMapelHanyaSas] = useState(false);
+  const [newMapelKelompok, setNewMapelKelompok] = useState<'umum' | 'mulok'>('umum');
   const [editingMapelId, setEditingMapelId] = useState<string | null>(null);
   const [editMapelNama, setEditMapelNama] = useState('');
   const [editMapelNamaRapor, setEditMapelNamaRapor] = useState('');
   const [editMapelKkm, setEditMapelKkm] = useState('75');
   const [editMapelHanyaSas, setEditMapelHanyaSas] = useState(false);
+  const [editMapelKelompok, setEditMapelKelompok] = useState<'umum' | 'mulok'>('umum');
   const [confirmDeleteMapelId, setConfirmDeleteMapelId] = useState<string | null>(null);
   const [reorderingMapel, setReorderingMapel] = useState(false);
   const [dragMapelId, setDragMapelId] = useState<string | null>(null);
@@ -287,6 +295,14 @@ export function AdminHubView({
   const [confirmDeleteMapId, setConfirmDeleteMapId] = useState<string | null>(null);
   const [mappingSearch, setMappingSearch] = useState('');
   const [mappingFilterKelas, setMappingFilterKelas] = useState('');
+
+  // Activity Logs state
+  const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsMigrationRequired, setLogsMigrationRequired] = useState(false);
+  const [logFilterKategori, setLogFilterKategori] = useState<'' | ActivityLogKategori>('');
+  const [logFilterKelas, setLogFilterKelas] = useState('');
+  const [logSearch, setLogSearch] = useState('');
 
   const examCode = getExamShortCode(pengaturan.judul_sumatif);
 
@@ -338,6 +354,33 @@ export function AdminHubView({
     }
   }, [mapelList, deadlineDrafts, syncDeadlineDraftsFromMapel]);
 
+  const loadActivityLogs = useCallback(async () => {
+    if (!isBroadViewer) return;
+    setLogsLoading(true);
+    try {
+      const q = new URLSearchParams();
+      if (logFilterKategori) q.set('kategori', logFilterKategori);
+      if (logFilterKelas) q.set('kelas', logFilterKelas);
+      if (logSearch.trim()) q.set('search', logSearch.trim());
+      q.set('limit', '150');
+      const res = await apiFetch<{items: ActivityLogItem[]; migration_required?: boolean}>(
+        `/api/admin/activity-logs?${q.toString()}`
+      );
+      setActivityLogs(res.items || []);
+      setLogsMigrationRequired(Boolean(res.migration_required));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memuat log aktivitas.');
+    } finally {
+      setLogsLoading(false);
+    }
+  }, [isBroadViewer, logFilterKategori, logFilterKelas, logSearch, toast]);
+
+  useEffect(() => {
+    if (tab === 'log' && isBroadViewer) {
+      void loadActivityLogs();
+    }
+  }, [tab, isBroadViewer, loadActivityLogs]);
+
   const loadAll = useCallback(
     async (force = true) => {
       try {
@@ -351,12 +394,14 @@ export function AdminHubView({
               mapel: MapelItem[];
               migration_required?: boolean;
               deadline_migration_required?: boolean;
+              kelompok_migration_required?: boolean;
             }>('/api/admin/mapel', {
               force,
               onRevalidated: (fresh) => {
                 setMapelList(fresh.mapel);
                 setMapelMigrationRequired(Boolean(fresh.migration_required));
                 setDeadlineMigrationRequired(Boolean(fresh.deadline_migration_required));
+                setKelompokMigrationRequired(Boolean(fresh.kelompok_migration_required));
               },
             }),
           ]);
@@ -364,6 +409,7 @@ export function AdminHubView({
           setMapelList(mRes.mapel);
           setMapelMigrationRequired(Boolean(mRes.migration_required));
           setDeadlineMigrationRequired(Boolean(mRes.deadline_migration_required));
+          setKelompokMigrationRequired(Boolean(mRes.kelompok_migration_required));
           syncDeadlineDraftsFromMapel(mRes.mapel);
           return;
         }
@@ -377,12 +423,14 @@ export function AdminHubView({
             mapel: MapelItem[];
             migration_required?: boolean;
             deadline_migration_required?: boolean;
+            kelompok_migration_required?: boolean;
           }>('/api/admin/mapel', {
             force,
             onRevalidated: (fresh) => {
               setMapelList(fresh.mapel);
               setMapelMigrationRequired(Boolean(fresh.migration_required));
               setDeadlineMigrationRequired(Boolean(fresh.deadline_migration_required));
+              setKelompokMigrationRequired(Boolean(fresh.kelompok_migration_required));
             },
           }),
           apiFetchCached<{
@@ -416,6 +464,7 @@ export function AdminHubView({
         setMapelList(mRes.mapel);
         setMapelMigrationRequired(Boolean(mRes.migration_required));
         setDeadlineMigrationRequired(Boolean(mRes.deadline_migration_required));
+        setKelompokMigrationRequired(Boolean(mRes.kelompok_migration_required));
         syncDeadlineDraftsFromMapel(mRes.mapel);
         setProfiles(pRes.profiles);
         setProfileMigrationRequired(Boolean(pRes.migration_required));
@@ -861,12 +910,14 @@ export function AdminHubView({
           nama_rapor: newMapelNamaRapor.trim(),
           kkm: Number(newMapelKkm) || 75,
           hanya_sas: newMapelHanyaSas,
+          kelompok: newMapelKelompok,
           urutan: activeMapelList.length + 1,
         }),
       });
       setNewMapelNama('');
       setNewMapelNamaRapor('');
       setNewMapelHanyaSas(false);
+      setNewMapelKelompok('umum');
       await loadAll();
       toast.success('Mata pelajaran berhasil disimpan.');
     } catch (err) {
@@ -889,6 +940,7 @@ export function AdminHubView({
           nama_rapor: editMapelNamaRapor.trim(),
           kkm: kkmNum,
           hanya_sas: editMapelHanyaSas,
+          kelompok: editMapelKelompok,
         }),
       });
       setEditingMapelId(null);
@@ -966,6 +1018,23 @@ export function AdminHubView({
       toast.success(`Aturan ${m.nama} diperbarui.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal mengubah aturan mapel.');
+    }
+  };
+
+  const handleToggleKelompokMapel = async (m: MapelItem) => {
+    if (readOnly) return;
+    const nextKelompok = m.kelompok === 'mulok' ? 'umum' : 'mulok';
+    try {
+      await apiFetch(`/api/admin/mapel/${m.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({kelompok: nextKelompok}),
+      });
+      await loadAll();
+      toast.success(
+        `${m.nama} ditandai sebagai ${nextKelompok === 'mulok' ? 'Muatan Lokal (Mulok)' : 'Mapel Umum'}.`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal mengubah kelompok mapel.');
     }
   };
 
@@ -1431,6 +1500,7 @@ export function AdminHubView({
           pengaturan: [
             ...(isBroadViewer ? [{id: 'profil' as const, label: 'Setting & Profil Sekolah'}] : []),
             ...(isBroadViewer ? [{id: 'akses' as const, label: 'Peran & Akses'}] : []),
+            ...(isBroadViewer ? [{id: 'log' as const, label: 'Log Aktivitas'}] : []),
             ...(isBroadViewer || canBroadcastWa ? [{id: 'waha' as const, label: 'WhatsApp WAHA'}] : []),
           ],
         };
@@ -1944,6 +2014,165 @@ export function AdminHubView({
               ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {tab === 'log' && isBroadViewer && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <History className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="font-display text-sm sm:text-lg font-bold text-slate-900">
+                  Log Aktivitas &amp; Audit Perubahan
+                </h2>
+                <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-relaxed">
+                  Mencatat riwayat perubahan nilai siswa, pengesahan/kunci rapor, pembaruan identitas, dan pengaturan sistem.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={logsLoading}
+              onClick={() => void loadActivityLogs()}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${logsLoading ? 'animate-spin' : ''}`} />
+              <span>Muat Ulang</span>
+            </button>
+          </div>
+
+          {logsMigrationRequired && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] sm:text-xs text-amber-900 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                Tabel <code className="font-mono font-semibold">smf_activity_logs</code> belum tersedia di Supabase. Jalankan{' '}
+                <code className="font-mono font-semibold">supabase/migrations/20261212_rapor_cetak_audit_log.sql</code>{' '}
+                di Supabase SQL Editor agar catatan aktivitas tersimpan.
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <div className="sm:col-span-3">
+              <select
+                value={logFilterKategori}
+                onChange={(e) => setLogFilterKategori(e.target.value as '' | ActivityLogKategori)}
+                aria-label="Filter kategori log"
+                className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-800"
+              >
+                <option value="">Semua Kategori</option>
+                <option value="nilai">Perubahan Nilai</option>
+                <option value="rapor_status">Status &amp; Catatan Rapor</option>
+                <option value="identitas">Identitas Siswa</option>
+                <option value="pengaturan">Pengaturan &amp; Akses</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-3">
+              <select
+                value={logFilterKelas}
+                onChange={(e) => setLogFilterKelas(e.target.value)}
+                aria-label="Filter kelas log"
+                className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-800"
+              >
+                <option value="">Semua Kelas</option>
+                {activeKelasList.map((k) => (
+                  <option key={k.id} value={k.nama}>
+                    Kelas {k.nama}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-6 relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={logSearch}
+                onChange={(e) => setLogSearch(e.target.value)}
+                placeholder="Cari nama siswa, mapel, pelaku, atau detail perubahan..."
+                className="w-full min-h-[38px] pl-9 pr-3 rounded-xl border border-slate-300 text-xs sm:text-sm"
+              />
+            </div>
+          </div>
+
+          {logsLoading && activityLogs.length === 0 ? (
+            <div className="space-y-2">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-14 rounded-xl bg-slate-100 animate-pulse" />
+              ))}
+            </div>
+          ) : activityLogs.length === 0 ? (
+            <div className="p-8 text-center border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-500">
+              Belum ada aktivitas yang tercatat pada filter ini.
+            </div>
+          ) : (
+            <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
+              {activityLogs.map((log) => {
+                const dateObj = new Date(log.dibuat_pada);
+                const waktuLabel = Number.isNaN(dateObj.getTime())
+                  ? log.dibuat_pada
+                  : dateObj.toLocaleString('id-ID', {
+                      timeZone: 'Asia/Jakarta',
+                      day: '2-digit',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                const katBadge =
+                  log.kategori === 'nilai'
+                    ? 'bg-teal-50 text-teal-800 border-teal-200'
+                    : log.kategori === 'rapor_status'
+                      ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                      : log.kategori === 'identitas'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-slate-100 text-slate-700 border-slate-200';
+                const katLabel =
+                  log.kategori === 'nilai'
+                    ? 'Nilai'
+                    : log.kategori === 'rapor_status'
+                      ? 'Rapor'
+                      : log.kategori === 'identitas'
+                        ? 'Identitas'
+                        : 'Pengaturan';
+                return (
+                  <div
+                    key={log.id}
+                    className="p-3 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-slate-50/70"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${katBadge}`}>
+                          {katLabel}
+                        </span>
+                        <span className="font-semibold text-slate-900">{log.pelaku_nama}</span>
+                        <span className="text-[11px] text-slate-500">({log.pelaku_role})</span>
+                        {log.kelas && (
+                          <span className="text-[11px] font-medium text-teal-800">
+                            · Kelas {log.kelas}
+                          </span>
+                        )}
+                        {log.siswa_nama && (
+                          <span className="text-[11px] font-medium text-slate-700">
+                            · {log.siswa_nama}
+                          </span>
+                        )}
+                        {log.mapel_nama && (
+                          <span className="text-[11px] text-slate-600">· {log.mapel_nama}</span>
+                        )}
+                      </div>
+                      <div className="text-slate-700 leading-snug">{log.ringkasan}</div>
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0 sm:text-right">
+                      {waktuLabel} WIB
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -3016,6 +3245,16 @@ export function AdminHubView({
               </div>
             )}
 
+            {kelompokMigrationRequired && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  Kolom <code className="font-mono font-semibold">kelompok</code> mapel belum tersedia di database. Jalankan{' '}
+                  <code className="font-mono font-semibold">supabase/migrations/20261213_mapel_mulok.sql</code> di Supabase SQL Editor untuk mengaktifkan pemisahan Mapel Muatan Lokal (Mulok) pada cetakan rapor.
+                </div>
+              </div>
+            )}
+
             {!readOnly && (
               <form onSubmit={handleAddMapel} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                 <input
@@ -3045,7 +3284,16 @@ export function AdminHubView({
                     className="w-full min-h-[40px] px-2 rounded-xl border border-slate-300 text-xs sm:text-sm text-center font-mono"
                   />
                 </div>
-                <label className="sm:col-span-5 flex items-center gap-2 px-3 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-700 cursor-pointer">
+                <select
+                  value={newMapelKelompok}
+                  onChange={(e) => setNewMapelKelompok(e.target.value === 'mulok' ? 'mulok' : 'umum')}
+                  aria-label="Kelompok mapel"
+                  className="sm:col-span-3 min-h-[40px] px-2.5 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-700"
+                >
+                  <option value="umum">Mapel Umum</option>
+                  <option value="mulok">Muatan Lokal</option>
+                </select>
+                <label className="sm:col-span-3 flex items-center gap-2 px-3 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={newMapelHanyaSas}
@@ -3056,7 +3304,7 @@ export function AdminHubView({
                 </label>
                 <button
                   type="submit"
-                  className="sm:col-span-4 min-h-[40px] px-3 rounded-xl bg-teal-700 text-white text-xs sm:text-sm font-semibold hover:bg-teal-800 cursor-pointer"
+                  className="sm:col-span-3 min-h-[40px] px-3 rounded-xl bg-teal-700 text-white text-xs sm:text-sm font-semibold hover:bg-teal-800 cursor-pointer"
                 >
                   Tambah Mapel
                 </button>
@@ -3129,7 +3377,18 @@ export function AdminHubView({
                               className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 text-xs font-mono text-center"
                             />
                           </div>
-                          <label className="sm:col-span-5 flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                          <select
+                            value={editMapelKelompok}
+                            onChange={(e) =>
+                              setEditMapelKelompok(e.target.value === 'mulok' ? 'mulok' : 'umum')
+                            }
+                            aria-label="Kelompok mapel"
+                            className="sm:col-span-3 min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-700"
+                          >
+                            <option value="umum">Mapel Umum</option>
+                            <option value="mulok">Muatan Lokal</option>
+                          </select>
+                          <label className="sm:col-span-3 flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={editMapelHanyaSas}
@@ -3138,7 +3397,7 @@ export function AdminHubView({
                             />
                             <span>Hanya {examCode}</span>
                           </label>
-                          <div className="sm:col-span-4 flex items-center justify-end gap-1">
+                          <div className="sm:col-span-3 flex items-center justify-end gap-1">
                             <button
                               type="button"
                               onClick={() => void handleSaveEditMapel(m.id)}
@@ -3168,11 +3427,18 @@ export function AdminHubView({
                               </span>
                             )}
                             <div className="min-w-0">
-                              <div className="font-semibold text-slate-900">
-                                <span className="mr-1.5 text-[11px] font-mono text-slate-400 font-normal tabular-nums">
-                                  #{idx + 1}
+                              <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5">
+                                <span>
+                                  <span className="mr-1.5 text-[11px] font-mono text-slate-400 font-normal tabular-nums">
+                                    #{idx + 1}
+                                  </span>
+                                  {m.nama}
                                 </span>
-                                {m.nama}
+                                {m.kelompok === 'mulok' && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                                    Mulok
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-slate-600 mt-0.5 break-words">
                                 {namaRaporClean ? (
@@ -3196,6 +3462,15 @@ export function AdminHubView({
                                   {m.hanya_sas
                                     ? `Mode: Hanya ${examCode}`
                                     : `Mode: ${examCode} + RT + RPH`}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={readOnly}
+                                  onClick={() => void handleToggleKelompokMapel(m)}
+                                  className="text-[11px] text-slate-500 hover:text-amber-700 disabled:hover:text-slate-500 cursor-pointer"
+                                  title="Klik untuk ganti kelompok mapel (Umum / Muatan Lokal)"
+                                >
+                                  · Kelompok: {m.kelompok === 'mulok' ? 'Muatan Lokal' : 'Umum'}
                                 </button>
                                 {(m.tanggal_ujian || m.deadline_rt_rph) && (
                                   <button
@@ -3256,6 +3531,7 @@ export function AdminHubView({
                                     setEditMapelNamaRapor(m.nama_rapor || '');
                                     setEditMapelKkm(String(m.kkm));
                                     setEditMapelHanyaSas(m.hanya_sas);
+                                    setEditMapelKelompok(m.kelompok === 'mulok' ? 'mulok' : 'umum');
                                   }}
                                   className="min-h-[34px] min-w-[32px] rounded-lg text-slate-500 hover:text-teal-700 hover:bg-teal-50 flex items-center justify-center cursor-pointer"
                                   aria-label={`Edit mapel ${m.nama}`}

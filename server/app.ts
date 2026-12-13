@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {
+  ActivityLogKategori,
   CompletenessCell,
   DashboardData,
   DashboardMapelProgress,
@@ -16,6 +17,7 @@ import type {
   MapelItem,
   MentorKanvasMapping,
   ProgramKelasItem,
+  RaporKelasStatusType,
   RaporProgramNama,
   RemidiItem,
   SessionUser,
@@ -51,6 +53,7 @@ import {
 } from './calculations.js';
 import {hashPin, signSessionToken, verifyPin, verifySessionToken} from './crypto.js';
 import {
+  dbAppendActivityLog,
   dbBatchInsertSiswa,
   dbBatchSaveKanvasScores,
   dbBatchSaveRaporAbsensiCatatan,
@@ -79,9 +82,11 @@ import {
   dbGetNilaiOne,
   dbGetPengaturan,
   dbGetRaporKelasBundle,
+  dbGetRaporKelasStatus,
   dbGetTujuanPembelajaranById,
   dbInsertSiswa,
   dbInsertWaLog,
+  dbListActivityLogs,
   dbListAllRaporProgram,
   dbListAllTpSummary,
   dbListCapaianSummary,
@@ -122,6 +127,8 @@ import {
   dbUpsertMapel,
   dbUpsertNilai,
   dbUpsertProgramKelas,
+  dbUpsertRaporKelasStatus,
+  normalizeMapelKelompok,
   normalizeWahaGroups,
 } from './dataBridge.js';
 import {
@@ -1401,6 +1408,58 @@ export function createApiApp(): express.Express {
     });
 
     const nilaiAkhir = computeNilaiAkhir(nextSas, nextRt, nextRph, mapel.hanya_sas);
+    const prevNilaiAkhir = existing
+      ? computeNilaiAkhir(
+          existing.sas ?? null,
+          existing.rt ?? null,
+          existing.rph ?? null,
+          mapel.hanya_sas
+        )
+      : null;
+
+    const diffs: string[] = [];
+    if (hasSas && (existing?.sas ?? null) !== nextSas) {
+      diffs.push(`ASAS: ${existing?.sas ?? '—'} → ${nextSas ?? '—'}`);
+    }
+    if (hasRt && (existing?.rt ?? null) !== nextRt) {
+      diffs.push(`RT: ${existing?.rt ?? '—'} → ${nextRt ?? '—'}`);
+    }
+    if (hasRph && (existing?.rph ?? null) !== nextRph) {
+      diffs.push(`RPH: ${existing?.rph ?? '—'} → ${nextRph ?? '—'}`);
+    }
+    if (diffs.length > 0) {
+      if (prevNilaiAkhir !== nilaiAkhir) {
+        diffs.push(`Akhir: ${prevNilaiAkhir ?? '—'} → ${nilaiAkhir ?? '—'}`);
+      }
+      void dbAppendActivityLog({
+        kategori: 'nilai',
+        aksi: 'ubah_nilai',
+        pelaku_id: user.id,
+        pelaku_nama: user.nama,
+        pelaku_role: user.role,
+        kelas: siswa.kelas,
+        siswa_id: siswa.id,
+        siswa_nama: siswa.nama,
+        mapel_id: mapel.id,
+        mapel_nama: mapel.nama,
+        ringkasan: diffs.join(' · '),
+        detail: {
+          before: {
+            sas: existing?.sas ?? null,
+            rt: existing?.rt ?? null,
+            rph: existing?.rph ?? null,
+            nilai_akhir: prevNilaiAkhir,
+          },
+          after: {
+            sas: nextSas,
+            rt: nextRt,
+            rph: nextRph,
+            nilai_akhir: nilaiAkhir,
+          },
+        },
+      });
+    }
+
     const updatedRow: GradeRow = {
       siswa_id: siswa.id,
       nama: siswa.nama,
@@ -1418,10 +1477,11 @@ export function createApiApp(): express.Express {
     res.json({row: updatedRow});
   });
 
-  // F4: Leger for a class (regular teacher only sees their own assigned subjects)
+  // F4: Leger for all accessible classes or a specific class
   app.get('/api/leger', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.user!;
-    const requestedKelas = String(req.query.kelas || '').trim();
+    const rawRequestedKelas = String(req.query.kelas || '').trim();
+    const isAllRequested = !rawRequestedKelas || rawRequestedKelas === 'ALL';
 
     const [userMappings, pengaturan, allKelas, activeMapel] = await Promise.all([
       user.role === 'admin' ? Promise.resolve([]) : dbListGuruMapel(user.id),
@@ -1442,12 +1502,141 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const kelas =
-      requestedKelas && accessibleKelas.some((k) => k.nama === requestedKelas)
-        ? requestedKelas
-        : requestedKelas
-          ? ''
-          : accessibleKelas[0].nama;
+    const kelasOrderMap = new Map(allKelas.map((k, idx) => [k.nama, k.urutan ?? idx]));
+    const taughtMapelByKelas = new Map<string, Set<string>>();
+    for (const mp of userMappings) {
+      let s = taughtMapelByKelas.get(mp.kelas);
+      if (!s) {
+        s = new Set<string>();
+        taughtMapelByKelas.set(mp.kelas, s);
+      }
+      s.add(mp.mapel_id);
+    }
+
+    const nowMs = Date.now();
+    const canEditSas = user.role === 'admin' || hasPermission(user, pengaturan, 'nilai.edit_asas');
+    const canEditWaliAll = hasPermission(user, pengaturan, 'nilai.edit_wali_all');
+
+    if (isAllRequested) {
+      const targetKelasNames = accessibleKelas.map((k) => k.nama);
+      const anyWaliAccessible = accessibleKelas.some((k) => user.kelas_wali === k.nama);
+      const allTaughtMapelIds = new Set(userMappings.map((m) => m.mapel_id));
+      const visibleMapel =
+        hasMonitoringAll || anyWaliAccessible
+          ? activeMapel
+          : activeMapel.filter((m) => allTaughtMapelIds.has(m.id));
+
+      const rawSiswaRows = await dbListSiswaByKelasList(targetKelasNames);
+      const siswaRows = [...rawSiswaRows].sort((a, b) => {
+        const oa = kelasOrderMap.get(a.kelas) ?? 9999;
+        const ob = kelasOrderMap.get(b.kelas) ?? 9999;
+        if (oa !== ob) return oa - ob;
+        return a.nama.localeCompare(b.nama, 'id');
+      });
+
+      const siswaIds = siswaRows.map((s) => s.id);
+      const nilaiRows = siswaIds.length > 0 ? await dbListNilai({siswaIds}) : [];
+      const nilaiByKey = new Map<string, {sas: number | null; rt: number | null; rph: number | null}>();
+      for (const n of nilaiRows) {
+        nilaiByKey.set(`${n.siswa_id}|${n.mapel_id}`, {sas: n.sas, rt: n.rt, rph: n.rph});
+      }
+
+      const editAccessCache = new Map<string, boolean>();
+      const canEditCellRtRph = (kelasName: string, m: MapelItem): boolean => {
+        if (m.hanya_sas) return false;
+        const cKey = `${kelasName}|${m.id}`;
+        if (editAccessCache.has(cKey)) return editAccessCache.get(cKey)!;
+        const taughtSet = taughtMapelByKelas.get(kelasName);
+        const allowed = evaluateRtRphEditAccess({
+          user,
+          pengaturan,
+          mapel: m,
+          kelas: kelasName,
+          isAssignedTeacher: Boolean(taughtSet?.has(m.id)),
+          nowMs,
+        }).canEdit;
+        editAccessCache.set(cKey, allowed);
+        return allowed;
+      };
+
+      const editableMapelIdSet = new Set<string>();
+      const students: LegerStudentRow[] = siswaRows.map((s) => {
+        const isWaliOfRowClass = user.kelas_wali === s.kelas;
+        const taughtSet = taughtMapelByKelas.get(s.kelas) || new Set<string>();
+        const canViewAllInRow = hasMonitoringAll || isWaliOfRowClass;
+
+        const byMapel: Record<string, LegerCell> = {};
+        let terisiMapel = 0;
+        let visibleCountForStudent = 0;
+
+        for (const m of visibleMapel) {
+          if (!canViewAllInRow && !taughtSet.has(m.id)) {
+            byMapel[m.id] = {
+              sas: null,
+              rt: null,
+              rph: null,
+              nilai_akhir: null,
+              remidi: false,
+              input_lengkap: false,
+              can_edit_rt_rph: false,
+              hidden: true,
+            };
+            continue;
+          }
+
+          visibleCountForStudent++;
+          const raw = nilaiByKey.get(`${s.id}|${m.id}`);
+          const sas = raw?.sas ?? null;
+          const rt = raw?.rt ?? null;
+          const rph = raw?.rph ?? null;
+          const nilaiAkhir = computeNilaiAkhir(sas, rt, rph, m.hanya_sas);
+          const lengkap = isInputLengkap(sas, rt, rph, m.hanya_sas);
+          if (lengkap) terisiMapel++;
+          const canEditRt = canEditCellRtRph(s.kelas, m);
+          if (canEditRt) editableMapelIdSet.add(m.id);
+
+          byMapel[m.id] = {
+            sas,
+            rt,
+            rph,
+            nilai_akhir: nilaiAkhir,
+            remidi: isRemidi(nilaiAkhir, m.kkm),
+            input_lengkap: lengkap,
+            can_edit_rt_rph: canEditRt,
+          };
+        }
+
+        return {
+          siswa_id: s.id,
+          nama: s.nama,
+          kelas: s.kelas,
+          terisi_mapel: terisiMapel,
+          total_mapel: visibleCountForStudent,
+          nilai_by_mapel: byMapel,
+        };
+      });
+
+      const canEditAllRtRph =
+        user.role === 'admin' ||
+        (anyWaliAccessible && canEditWaliAll && (!pengaturan.input_dibuka || editableMapelIdSet.size > 0));
+
+      res.json({
+        kelas: 'ALL',
+        is_all_classes: true,
+        pengaturan,
+        mapel_list: visibleMapel,
+        students,
+        can_edit_all_rt_rph: canEditAllRtRph,
+        can_edit_sas: canEditSas,
+        editable_mapel_ids: Array.from(editableMapelIdSet),
+        accessible_kelas: accessibleKelas,
+      });
+      return;
+    }
+
+    const kelas = accessibleKelas.some((k) => k.nama === rawRequestedKelas)
+      ? rawRequestedKelas
+      : '';
 
     if (!kelas) {
       res.status(403).json({error: 'Anda tidak memiliki akses leger untuk kelas ini.'});
@@ -1469,11 +1658,26 @@ export function createApiApp(): express.Express {
 
     const siswaRows = await dbListSiswa(kelas);
     const siswaIds = siswaRows.map((s) => s.id);
-    const nilaiRows = await dbListNilai({siswaIds});
+    const nilaiRows = siswaIds.length > 0 ? await dbListNilai({siswaIds}) : [];
     const nilaiByKey = new Map<string, {sas: number | null; rt: number | null; rph: number | null}>();
     for (const n of nilaiRows) {
       nilaiByKey.set(`${n.siswa_id}|${n.mapel_id}`, {sas: n.sas, rt: n.rt, rph: n.rph});
     }
+
+    const editableMapelIds = visibleMapel
+      .filter((m) => {
+        const access = evaluateRtRphEditAccess({
+          user,
+          pengaturan,
+          mapel: m,
+          kelas,
+          isAssignedTeacher: taughtMapelIds.includes(m.id),
+          nowMs,
+        });
+        return access.canEdit;
+      })
+      .map((m) => m.id);
+    const editableSet = new Set(editableMapelIds);
 
     const students: LegerStudentRow[] = siswaRows.map((s) => {
       const byMapel: Record<string, LegerCell> = {};
@@ -1494,6 +1698,7 @@ export function createApiApp(): express.Express {
           nilai_akhir: nilaiAkhir,
           remidi: isRemidi(nilaiAkhir, m.kkm),
           input_lengkap: lengkap,
+          can_edit_rt_rph: !m.hanya_sas && editableSet.has(m.id),
         };
       }
 
@@ -1507,29 +1712,13 @@ export function createApiApp(): express.Express {
       };
     });
 
-    const nowMs = Date.now();
-    const editableMapelIds = visibleMapel
-      .filter((m) => {
-        const access = evaluateRtRphEditAccess({
-          user,
-          pengaturan,
-          mapel: m,
-          kelas,
-          isAssignedTeacher: taughtMapelIds.includes(m.id),
-          nowMs,
-        });
-        return access.canEdit;
-      })
-      .map((m) => m.id);
-
-    const canEditWaliAll = hasPermission(user, pengaturan, 'nilai.edit_wali_all');
     const canEditAllRtRph =
       user.role === 'admin' ||
       (isWaliOfClass && canEditWaliAll && (!pengaturan.input_dibuka || editableMapelIds.length > 0));
-    const canEditSas = user.role === 'admin' || hasPermission(user, pengaturan, 'nilai.edit_asas');
 
     res.json({
       kelas,
+      is_all_classes: false,
       pengaturan,
       mapel_list: visibleMapel,
       students,
@@ -1905,7 +2094,37 @@ export function createApiApp(): express.Express {
     }
 
     const updated = await dbUpdatePengaturan(updates);
+    const changedKeys = Object.keys(updates);
+    if (changedKeys.length > 0) {
+      void dbAppendActivityLog({
+        kategori: 'pengaturan',
+        aksi: 'ubah_pengaturan',
+        pelaku_id: req.user!.id,
+        pelaku_nama: req.user!.nama,
+        pelaku_role: req.user!.role,
+        ringkasan: `Memperbarui pengaturan: ${changedKeys.join(', ')}`,
+        detail: {changed_keys: changedKeys},
+      });
+    }
     res.json({pengaturan: updated});
+  });
+
+  app.get('/api/admin/activity-logs', requireAuth, requireAdminRead, async (req: AuthedRequest, res) => {
+    const rawKat = String(req.query.kategori || '').trim();
+    const validKat: ActivityLogKategori[] = ['nilai', 'rapor_status', 'identitas', 'pengaturan'];
+    const kategori = validKat.includes(rawKat as ActivityLogKategori)
+      ? (rawKat as ActivityLogKategori)
+      : undefined;
+    const kelas = typeof req.query.kelas === 'string' ? req.query.kelas.trim() : '';
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const limit = Number(req.query.limit) || 150;
+    const result = await dbListActivityLogs({
+      kategori,
+      kelas: kelas || undefined,
+      search: search || undefined,
+      limit,
+    });
+    res.json(result);
   });
 
   app.post('/api/admin/seed-defaults', requireAuth, requireAdmin, async (_req: AuthedRequest, res) => {
@@ -1969,8 +2188,18 @@ export function createApiApp(): express.Express {
       res.status(403).json({error: 'Anda tidak memiliki izin melihat daftar mata pelajaran.'});
       return;
     }
-    const {rows, migration_required, deadline_migration_required} = await dbListMapelWithMeta(false);
-    res.json({mapel: rows, migration_required, deadline_migration_required});
+    const {
+      rows,
+      migration_required,
+      deadline_migration_required,
+      kelompok_migration_required,
+    } = await dbListMapelWithMeta(false);
+    res.json({
+      mapel: rows,
+      migration_required,
+      deadline_migration_required,
+      kelompok_migration_required,
+    });
   });
 
   app.post('/api/admin/mapel', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
@@ -1988,6 +2217,10 @@ export function createApiApp(): express.Express {
     const urutan = Number.isFinite(Number(req.body?.urutan)) ? Number(req.body.urutan) : 99;
     const kkmParsed = parseScoreValue(req.body?.kkm ?? 75);
     const hanyaSas = Boolean(req.body?.hanya_sas);
+    const kelompok =
+      typeof req.body?.kelompok === 'string'
+        ? normalizeMapelKelompok(req.body.kelompok)
+        : undefined;
 
     if (!nama) {
       res.status(400).json({error: 'Nama mapel wajib diisi.'});
@@ -2003,6 +2236,7 @@ export function createApiApp(): express.Express {
       ...(namaRapor !== undefined ? {nama_rapor: namaRapor} : {}),
       ...(tanggalUjian !== undefined ? {tanggal_ujian: tanggalUjian} : {}),
       ...(deadlineRtRph !== undefined ? {deadline_rt_rph: deadlineRtRph} : {}),
+      ...(kelompok !== undefined ? {kelompok} : {}),
       urutan,
       kkm: kkmParsed.value,
       hanya_sas: hanyaSas,
@@ -2049,6 +2283,9 @@ export function createApiApp(): express.Express {
     }
     if (typeof req.body?.hanya_sas === 'boolean') {
       updates.hanya_sas = req.body.hanya_sas;
+    }
+    if (typeof req.body?.kelompok === 'string') {
+      updates.kelompok = normalizeMapelKelompok(req.body.kelompok);
     }
     if (typeof req.body?.aktif === 'boolean') {
       updates.aktif = req.body.aktif;
@@ -2403,6 +2640,18 @@ export function createApiApp(): express.Express {
     }
 
     const siswa = await dbUpdateSiswaIdentitas(req.params.id, updates);
+    void dbAppendActivityLog({
+      kategori: 'identitas',
+      aksi: 'ubah_identitas',
+      pelaku_id: user.id,
+      pelaku_nama: user.nama,
+      pelaku_role: user.role,
+      kelas: existing.kelas,
+      siswa_id: existing.id,
+      siswa_nama: existing.nama,
+      ringkasan: `Memperbarui identitas siswa (${Object.keys(updates).length} kolom)`,
+      detail: {fields: Object.keys(updates)},
+    });
     res.json({siswa});
   });
 
@@ -2761,6 +3010,19 @@ export function createApiApp(): express.Express {
     const nilaiPayloads = Array.from(nilaiUpsertMap.values());
     if (nilaiPayloads.length > 0) {
       await dbBatchUpsertNilai(nilaiPayloads);
+      void dbAppendActivityLog({
+        kategori: 'nilai',
+        aksi: 'impor_sas',
+        pelaku_id: req.user!.id,
+        pelaku_nama: req.user!.nama,
+        pelaku_role: req.user!.role,
+        ringkasan: `Impor nilai ASAS massal untuk ${nilaiPayloads.length} sel siswa×mapel`,
+        detail: {
+          updated_sas: nilaiPayloads.length,
+          inserted_students: insertedStudents,
+          updated_students: updatedStudents,
+        },
+      });
     }
 
     res.json({
@@ -2969,6 +3231,8 @@ export function createApiApp(): express.Express {
         rawUrutan !== '' && Number.isFinite(Number(rawUrutan))
           ? Math.max(1, Math.round(Number(rawUrutan)))
           : nextOrder++;
+      const hasKelompok = typeof r?.kelompok === 'string' && r.kelompok.trim() !== '';
+      const kelompok = hasKelompok ? normalizeMapelKelompok(r.kelompok) : undefined;
 
       const existing = mapelByName.get(normalizeName(nama));
       if (existing) {
@@ -2978,6 +3242,7 @@ export function createApiApp(): express.Express {
         }
         const saved = await dbUpdateMapel(existing.id, {
           ...(namaRapor !== undefined ? {nama_rapor: namaRapor} : {}),
+          ...(kelompok !== undefined ? {kelompok} : {}),
           kkm: kkmParsed.value,
           hanya_sas: hanyaSas,
           urutan,
@@ -2989,6 +3254,7 @@ export function createApiApp(): express.Express {
         const saved = await dbUpsertMapel({
           nama,
           ...(namaRapor !== undefined ? {nama_rapor: namaRapor} : {}),
+          ...(kelompok !== undefined ? {kelompok} : {}),
           urutan,
           kkm: kkmParsed.value,
           hanya_sas: hanyaSas,
@@ -4350,11 +4616,12 @@ export function createApiApp(): express.Express {
       ? findKonversiSourceMapel(activeMapels, konversiConfig)
       : null;
 
-    const [raporBundle, konversiNilaiRows] = await Promise.all([
+    const [raporBundle, konversiNilaiRows, kelasStatusRes] = await Promise.all([
       dbGetRaporKelasBundle(studentIds),
       konversiMapel && studentIds.length > 0
         ? dbListNilai({mapelId: konversiMapel.id, siswaIds: studentIds})
         : Promise.resolve([]),
+      dbGetRaporKelasStatus(targetKelas),
     ]);
 
     let programKonversiSource: {
@@ -4398,9 +4665,73 @@ export function createApiApp(): express.Express {
       kanvas_mentors_by_kelas: kanvasMentorsByKelas,
       ekskul: raporBundle.ekskul,
       catatan: raporBundle.catatan,
+      kelas_status: kelasStatusRes.item,
+      status_migration_required: kelasStatusRes.migration_required,
+      keputusan_migration_required: raporBundle.keputusan_migration_required,
       migration_required:
         studentBundle.migration_required || raporBundle.migration_required || pkBundle.migration_required,
     });
+  });
+
+  app.put('/api/rapor/kelas-status', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const pengaturan = await dbGetPengaturan();
+    if (!pengaturan.menu_rapor_aktif && user.role !== 'admin') {
+      res.status(403).json({error: 'Menu Rapor saat ini dinonaktifkan oleh Admin.'});
+      return;
+    }
+
+    const kelas = String(req.body?.kelas || '').trim();
+    const rawStatus = String(req.body?.status || '').trim();
+    if (!kelas || !['draft', 'siap_cetak', 'sudah_dicetak'].includes(rawStatus)) {
+      res.status(400).json({error: 'Kelas dan status rapor (draft/siap_cetak/sudah_dicetak) wajib valid.'});
+      return;
+    }
+    const status = rawStatus as RaporKelasStatusType;
+
+    const hasMonitoringAll =
+      user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
+    const isWaliOfClass = user.kelas_wali === kelas;
+    if (!hasMonitoringAll && !isWaliOfClass && user.role !== 'panitia') {
+      res.status(403).json({error: 'Anda tidak memiliki akses mengubah status rapor kelas ini.'});
+      return;
+    }
+
+    if (status === 'sudah_dicetak') {
+      if (!hasPermission(user, pengaturan, 'rapor.cetak')) {
+        res.status(403).json({error: 'Anda tidak memiliki izin menandai status sudah dicetak.'});
+        return;
+      }
+    } else if (!hasPermission(user, pengaturan, 'rapor.isi_non_mapel') && user.role !== 'admin') {
+      res.status(403).json({error: 'Anda tidak memiliki izin mengesahkan atau membuka kunci rapor.'});
+      return;
+    }
+
+    const updated = await dbUpsertRaporKelasStatus({
+      kelas,
+      status,
+      userId: user.id,
+      userName: user.nama,
+    });
+
+    const aksiLabel =
+      status === 'siap_cetak'
+        ? 'Pengesahan Siap Cetak oleh Wali/Admin'
+        : status === 'sudah_dicetak'
+          ? 'Ditandai Sudah Dicetak'
+          : 'Kunci dibuka kembali ke Draft untuk revisi';
+    void dbAppendActivityLog({
+      kategori: 'rapor_status',
+      aksi: `status_${status}`,
+      pelaku_id: user.id,
+      pelaku_nama: user.nama,
+      pelaku_role: user.role,
+      kelas,
+      ringkasan: `${aksiLabel} (Kelas ${kelas})`,
+      detail: {status},
+    });
+
+    res.json({kelas_status: updated});
   });
 
   app.get('/api/rapor/cetak-data', requireAuth, async (req: AuthedRequest, res) => {
@@ -4532,6 +4863,18 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    if (user.role !== 'admin') {
+      const statusCheck = await dbGetRaporKelasStatus(siswa.kelas);
+      if (statusCheck.item && statusCheck.item.status !== 'draft') {
+        res.status(403).json({
+          error: `Rapor Kelas ${siswa.kelas} saat ini berstatus "${
+            statusCheck.item.status === 'siap_cetak' ? 'Siap Cetak (Terkunci)' : 'Sudah Dicetak'
+          }". Buka kunci terlebih dahulu jika ingin merevisi.`,
+        });
+        return;
+      }
+    }
+
     const rawProfil = Array.isArray(req.body?.profil_lulusan)
       ? req.body.profil_lulusan.map((p: Record<string, unknown>) => ({
           dimensi_kode: Number(p?.dimensi_kode),
@@ -4649,7 +4992,13 @@ export function createApiApp(): express.Express {
       : undefined;
 
     let catatanPayload:
-      | {sakit: number; izin: number; tanpa_keterangan: number; catatan_wali: string}
+      | {
+          sakit: number;
+          izin: number;
+          tanpa_keterangan: number;
+          catatan_wali: string;
+          keputusan_naik?: string;
+        }
       | undefined;
 
     if (req.body?.catatan && typeof req.body.catatan === 'object') {
@@ -4664,6 +5013,9 @@ export function createApiApp(): express.Express {
         izin: parseDays(c.izin),
         tanpa_keterangan: parseDays(c.tanpa_keterangan),
         catatan_wali: String(c.catatan_wali ?? '').slice(0, 1500),
+        ...(typeof c.keputusan_naik === 'string'
+          ? {keputusan_naik: c.keputusan_naik.trim().slice(0, 160)}
+          : {}),
       };
     }
 
@@ -4704,6 +5056,18 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    if (user.role !== 'admin') {
+      const statusCheck = await dbGetRaporKelasStatus(kelas);
+      if (statusCheck.item && statusCheck.item.status !== 'draft') {
+        res.status(403).json({
+          error: `Rapor Kelas ${kelas} saat ini berstatus "${
+            statusCheck.item.status === 'siap_cetak' ? 'Siap Cetak (Terkunci)' : 'Sudah Dicetak'
+          }". Buka kunci terlebih dahulu jika ingin merevisi.`,
+        });
+        return;
+      }
+    }
+
     const classStudents = await dbListSiswa(kelas, true);
     const allowedIds = new Set(classStudents.map((s) => s.id));
     const parseDays = (v: unknown) => {
@@ -4711,17 +5075,37 @@ export function createApiApp(): express.Express {
       return Number.isFinite(n) && n >= 0 ? Math.min(365, Math.round(n)) : 0;
     };
 
-    const validRows = rows
-      .filter((r: Record<string, unknown>) => allowedIds.has(String(r?.siswa_id || '')))
-      .map((r: Record<string, unknown>) => ({
+    const rawRows: Array<Record<string, unknown>> = Array.isArray(req.body?.rows)
+      ? req.body.rows
+      : [];
+    const validRows = rawRows
+      .filter((r) => allowedIds.has(String(r?.siswa_id || '')))
+      .map((r) => ({
         siswa_id: String(r.siswa_id),
         sakit: parseDays(r.sakit),
         izin: parseDays(r.izin),
         tanpa_keterangan: parseDays(r.tanpa_keterangan),
         catatan_wali: String(r.catatan_wali ?? '').slice(0, 1500),
+        ...(typeof r.keputusan_naik === 'string'
+          ? {keputusan_naik: r.keputusan_naik.trim().slice(0, 160)}
+          : {}),
       }));
 
     await dbBatchSaveRaporAbsensiCatatan(validRows, user.id);
+    if (validRows.length > 0) {
+      void dbAppendActivityLog({
+        kategori: 'rapor_status',
+        aksi: 'simpan_catatan_kelas',
+        pelaku_id: user.id,
+        pelaku_nama: user.nama,
+        pelaku_role: user.role,
+        kelas,
+        ringkasan: `Memperbarui absensi, catatan wali${
+          validRows.some((r) => Boolean(r.keputusan_naik)) ? ' & keputusan kenaikan' : ''
+        } untuk ${validRows.length} siswa`,
+        detail: {saved_count: validRows.length},
+      });
+    }
     res.json({saved: validRows.length});
   });
 

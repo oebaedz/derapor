@@ -17,6 +17,8 @@ export interface RaporPrintSections {
   rapor: boolean;
 }
 
+export type RaporDocMode = 'rapor' | 'label_map' | 'tanda_terima';
+
 interface DimensiMetaItem {
   kode: number;
   nama: string;
@@ -28,6 +30,7 @@ interface Props {
   cetakData: RaporCetakDataResponse;
   dimensiMeta: DimensiMetaItem[];
   sections: RaporPrintSections;
+  docMode?: RaporDocMode;
 }
 
 function inferFase(kelas: string): string {
@@ -45,12 +48,21 @@ function formatTtl(tempat?: string, tanggal?: string): string {
   return t || d || '-';
 }
 
+function chunkArray<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
 export function RaporPrintSheets({
   students,
   raporData,
   cetakData,
   dimensiMeta,
   sections,
+  docMode = 'rapor',
 }: Props) {
   const {pengaturan, kelas} = raporData;
   const kotaTtd = (pengaturan.kota_ttd || 'Kraksaan').trim();
@@ -60,11 +72,19 @@ export function RaporPrintSheets({
   const namaWali = (cetakData.wali_kelas?.nama || '').trim() || '........................................';
   const nipWali = (cetakData.wali_kelas?.nip || '').trim() || '-';
   const fase = inferFase(kelas);
+  const semester = pengaturan.semester || 'Ganjil';
+  const tahunAjaran = pengaturan.tahun_ajaran || '2026/2027';
 
   const academicMapels = useMemo(() => {
     if (!cetakData.excluded_konversi_mapel_id) return cetakData.mapel_list;
     return cetakData.mapel_list.filter((m) => m.id !== cetakData.excluded_konversi_mapel_id);
   }, [cetakData.mapel_list, cetakData.excluded_konversi_mapel_id]);
+
+  const {umumMapels, mulokMapels} = useMemo(() => {
+    const umum = academicMapels.filter((m) => m.kelompok !== 'mulok');
+    const mulok = academicMapels.filter((m) => m.kelompok === 'mulok');
+    return {umumMapels: umum, mulokMapels: mulok};
+  }, [academicMapels]);
 
   const nilaiMap = useMemo(() => {
     const map = new Map<string, RaporCetakNilaiItem>();
@@ -130,6 +150,192 @@ export function RaporPrintSheets({
     return map;
   }, [raporData.catatan]);
 
+  if (docMode === 'label_map') {
+    const pages = chunkArray(students, 8);
+    return (
+      <div className="space-y-6 print:space-y-0">
+        {pages.map((pageStudents, pageIdx) => (
+          <section
+            key={`label-page-${pageIdx}`}
+            className="rapor-sheet-page rapor-sheet-identitas bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[256mm] px-7 py-7 text-slate-900"
+          >
+            <div className="flex items-center justify-between border-b border-slate-300 pb-2 mb-4 text-[10px] text-slate-600">
+              <div className="font-semibold uppercase">
+                Label Map Rapor — {pengaturan.nama_sekolah}
+              </div>
+              <div className="font-mono">
+                Kelas {kelas} · {semester} {tahunAjaran} · Hal {pageIdx + 1}/{pages.length}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              {pageStudents.map((s) => {
+                const nisNisnLabel =
+                  [(s.nis || '').trim(), (s.nisn || '').trim()].filter(Boolean).join(' / ') || '-';
+                return (
+                  <div
+                    key={s.id}
+                    className="rapor-avoid-break border-2 border-dashed border-slate-700 rounded-lg p-3.5 flex flex-col justify-between min-h-[54mm]"
+                  >
+                    <div className="flex items-center gap-2.5 border-b border-slate-300 pb-2">
+                      {pengaturan.logo_url ? (
+                        <img
+                          src={pengaturan.logo_url}
+                          alt={pengaturan.nama_sekolah}
+                          className="w-8 h-8 object-contain shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-full border border-slate-800 flex items-center justify-center text-[9px] font-bold shrink-0">
+                          SMP
+                        </div>
+                      )}
+                      <div className="min-w-0 leading-tight">
+                        <div className="text-[9px] font-bold uppercase tracking-wider text-slate-600">
+                          Dokumen Rapor Peserta Didik
+                        </div>
+                        <div className="text-[10.5px] font-bold uppercase truncate">
+                          {pengaturan.nama_sekolah}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="my-2.5 space-y-1">
+                      <div className="text-[9px] uppercase tracking-wide text-slate-500">
+                        Nama Peserta Didik
+                      </div>
+                      <div className="font-display text-[13px] font-bold uppercase leading-snug">
+                        {s.nama}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200 text-[10px]">
+                      <div>
+                        <span className="text-slate-500">NIS / NISN: </span>
+                        <span className="font-mono font-semibold">{nisNisnLabel}</span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-slate-500">Kelas: </span>
+                        <span className="font-bold">{s.kelas}</span>
+                      </div>
+                      <div className="col-span-2 text-slate-600 truncate">
+                        Wali: {namaWali} · TA {tahunAjaran}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+    );
+  }
+
+  if (docMode === 'tanda_terima') {
+    const pages = chunkArray(students, 24);
+    let globalCounter = 0;
+    return (
+      <div className="space-y-6 print:space-y-0">
+        {pages.map((pageStudents, pageIdx) => {
+          const isLastPage = pageIdx === pages.length - 1;
+          return (
+            <section
+              key={`tt-page-${pageIdx}`}
+              className="rapor-sheet-page rapor-sheet-identitas bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[256mm] px-8 py-8 text-slate-900 text-[11px] flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center gap-3 border-b-2 border-slate-900 pb-2.5 mb-4">
+                  {pengaturan.logo_url && (
+                    <img
+                      src={pengaturan.logo_url}
+                      alt={pengaturan.nama_sekolah}
+                      className="w-12 h-12 object-contain shrink-0"
+                    />
+                  )}
+                  <div className="flex-1 text-center">
+                    <div className="font-display text-sm font-bold uppercase tracking-wide">
+                      Daftar Tanda Terima Pengambilan Rapor
+                    </div>
+                    <div className="font-display text-xs font-bold uppercase">
+                      {pengaturan.nama_sekolah}
+                    </div>
+                    <div className="text-[10px] text-slate-700 mt-0.5">
+                      Kelas {kelas} · Semester {semester} · Tahun Ajaran {tahunAjaran}
+                    </div>
+                  </div>
+                </div>
+
+                <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
+                  <thead>
+                    <tr className="bg-slate-100 font-bold text-center">
+                      <th className="border border-slate-800 py-2 px-1.5 w-8">No</th>
+                      <th className="border border-slate-800 py-2 px-2 text-left">
+                        Nama Peserta Didik
+                      </th>
+                      <th className="border border-slate-800 py-2 px-2 w-28">NIS / NISN</th>
+                      <th className="border border-slate-800 py-2 px-2 w-24">Tanggal Ambil</th>
+                      <th className="border border-slate-800 py-2 px-2 text-left w-40">
+                        Nama Orang Tua / Wali
+                      </th>
+                      <th className="border border-slate-800 py-2 px-2 w-32">Tanda Tangan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pageStudents.map((s) => {
+                      const no = ++globalCounter;
+                      const nisNisnLabel =
+                        [(s.nis || '').trim(), (s.nisn || '').trim()].filter(Boolean).join(' / ') ||
+                        '-';
+                      return (
+                        <tr key={s.id} className="rapor-avoid-break">
+                          <td className="border border-slate-800 py-2 px-1.5 text-center font-mono">
+                            {no}
+                          </td>
+                          <td className="border border-slate-800 py-2 px-2 font-semibold">
+                            {s.nama}
+                          </td>
+                          <td className="border border-slate-800 py-2 px-2 text-center font-mono text-[10px]">
+                            {nisNisnLabel}
+                          </td>
+                          <td className="border border-slate-800 py-2 px-2" />
+                          <td className="border border-slate-800 py-2 px-2" />
+                          <td className="border border-slate-800 py-2 px-2 text-[9.5px] text-slate-400">
+                            {no}.
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {isLastPage && (
+                <div className="rapor-avoid-break pt-6 grid grid-cols-2 gap-10 text-[11px]">
+                  <div className="pl-2">
+                    <div>Mengetahui,</div>
+                    <div>Kepala Sekolah,</div>
+                    <div className="h-14" />
+                    <div className="font-bold underline">{namaKepsek}</div>
+                    <div className="font-mono text-[10.5px]">NIP. {nipKepsek}</div>
+                  </div>
+                  <div className="pl-12">
+                    <div>
+                      {kotaTtd}, {tanggalRapor}
+                    </div>
+                    <div>Wali Kelas {kelas},</div>
+                    <div className="h-14" />
+                    <div className="font-bold underline">{namaWali}</div>
+                    <div className="font-mono text-[10.5px]">NIP. {nipWali}</div>
+                  </div>
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 print:space-y-0">
       {students.map((s) => {
@@ -147,12 +353,14 @@ export function RaporPrintSheets({
 
         const nisNisnLabel =
           [(s.nis || '').trim(), (s.nisn || '').trim()].filter(Boolean).join(' / ') || '-';
-        const tglDiterima = formatTanggalIndo(s.diterima_tanggal) || tanggalRapor;
+        const tglDiterima = formatTanggalIndo(s.diterima_tanggal) || '........................';
+        const keputusanText = (sCatatan?.keputusan_naik || '').trim();
+        const showKeputusanBox = semester === 'Genap' || Boolean(keputusanText);
 
         return (
           <Fragment key={s.id}>
             {sections.cover && (
-              <section className="rapor-sheet-page rapor-sheet-cover bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[272mm] px-10 py-14 flex flex-col justify-between text-center text-slate-900">
+              <section className="rapor-sheet-page rapor-sheet-cover bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[256mm] px-10 py-12 flex flex-col justify-between text-center text-slate-900">
                 <div className="space-y-4">
                   <div className="flex justify-center">
                     {pengaturan.logo_url ? (
@@ -180,7 +388,7 @@ export function RaporPrintSheets({
                   </div>
                 </div>
 
-                <div className="w-full max-w-md mx-auto space-y-6 my-12">
+                <div className="w-full max-w-md mx-auto space-y-6 my-10">
                   <div className="space-y-2">
                     <div className="text-xs font-semibold uppercase tracking-wider text-slate-700">
                       Nama Peserta Didik
@@ -211,16 +419,16 @@ export function RaporPrintSheets({
                     {pengaturan.alamat_sekolah || kotaTtd}
                   </div>
                   <div className="text-xs font-semibold uppercase tracking-wider pt-2">
-                    Tahun Ajaran {pengaturan.tahun_ajaran || '2026/2027'}
+                    Tahun Ajaran {tahunAjaran}
                   </div>
                 </div>
               </section>
             )}
 
             {sections.identitas && (
-              <section className="rapor-sheet-page rapor-sheet-identitas bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[272mm] px-8 py-9 text-slate-900 text-[12px] leading-snug flex flex-col justify-between">
+              <section className="rapor-sheet-page rapor-sheet-identitas bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[256mm] px-8 py-8 text-slate-900 text-[12px] leading-snug flex flex-col justify-between">
                 <div>
-                  <div className="text-center border-b-2 border-slate-900 pb-3 mb-5">
+                  <div className="text-center border-b-2 border-slate-900 pb-3 mb-4">
                     <div className="font-display text-base font-bold uppercase tracking-wide">
                       Identitas Peserta Didik
                     </div>
@@ -237,7 +445,7 @@ export function RaporPrintSheets({
                         ['2.', 'Nomor Induk / NISN', nisNisnLabel],
                         ['3.', 'Tempat, Tanggal Lahir', formatTtl(s.tempat_lahir, s.tanggal_lahir)],
                         ['4.', 'Jenis Kelamin', s.jenis_kelamin || '-'],
-                        ['5.', 'Agama', s.agama || 'Islam'],
+                        ['5.', 'Agama', s.agama || '-'],
                         ['6.', 'Status dalam Keluarga', s.status_keluarga || '-'],
                         ['7.', 'Anak Ke', s.anak_ke || '-'],
                         ['8.', 'Alamat Peserta Didik', s.alamat || '-'],
@@ -265,7 +473,7 @@ export function RaporPrintSheets({
                   </table>
                 </div>
 
-                <div className="rapor-avoid-break pt-8 flex items-end justify-between gap-8">
+                <div className="rapor-avoid-break pt-6 flex items-end justify-between gap-8">
                   <div className="w-[30mm] h-[40mm] border border-slate-800 flex items-center justify-center text-[10px] text-slate-500 text-center px-2">
                     Pas Foto
                     <br />3 × 4 cm
@@ -285,353 +493,482 @@ export function RaporPrintSheets({
             )}
 
             {sections.rapor && (
-              <section className="rapor-sheet-page bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 px-7 py-7 text-slate-900 text-[11px] leading-[1.35] space-y-4">
-                {/* Kop Laporan Hasil Belajar */}
-                <div className="flex items-center gap-3.5 border-b-2 border-slate-900 pb-2.5">
-                  {pengaturan.logo_url && (
-                    <img
-                      src={pengaturan.logo_url}
-                      alt={pengaturan.nama_sekolah}
-                      className="w-12 h-12 object-contain shrink-0"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1 text-center">
-                    <div className="font-display text-sm font-bold uppercase tracking-wide">
-                      Laporan Hasil Belajar Peserta Didik
-                    </div>
-                    <div className="font-display text-xs font-bold uppercase">
-                      {pengaturan.nama_sekolah}
-                    </div>
-                    {(pengaturan.alamat_sekolah || pengaturan.npsn) && (
-                      <div className="text-[10px] text-slate-700">
-                        {[
-                          pengaturan.npsn ? `NPSN: ${pengaturan.npsn}` : '',
-                          pengaturan.alamat_sekolah || '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </div>
-                    )}
-                  </div>
-                </div>
+              <section className="rapor-sheet-page bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 px-7 py-6 text-slate-900 text-[11px] leading-[1.35]">
+                <table className="w-full border-collapse">
+                  <thead className="hidden print:table-header-group">
+                    <tr>
+                      <td className="pb-2">
+                        <div className="flex items-center justify-between border-b border-slate-300 pb-1 text-[9.5px] text-slate-600">
+                          <span className="font-bold uppercase text-slate-800">
+                            {s.nama} · NIS/NISN: {nisNisnLabel}
+                          </span>
+                          <span className="font-mono">
+                            Kelas {s.kelas} · {semester} {tahunAjaran}
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="space-y-4">
+                        {/* Kop Laporan Hasil Belajar */}
+                        <div className="flex items-center gap-3.5 border-b-2 border-slate-900 pb-2.5">
+                          {pengaturan.logo_url && (
+                            <img
+                              src={pengaturan.logo_url}
+                              alt={pengaturan.nama_sekolah}
+                              className="w-12 h-12 object-contain shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1 text-center">
+                            <div className="font-display text-sm font-bold uppercase tracking-wide">
+                              Laporan Hasil Belajar Peserta Didik
+                            </div>
+                            <div className="font-display text-xs font-bold uppercase">
+                              {pengaturan.nama_sekolah}
+                            </div>
+                            {(pengaturan.alamat_sekolah || pengaturan.npsn) && (
+                              <div className="text-[10px] text-slate-700">
+                                {[
+                                  pengaturan.npsn ? `NPSN: ${pengaturan.npsn}` : '',
+                                  pengaturan.alamat_sekolah || '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
+                          </div>
+                        </div>
 
-                {/* Identitas Singkat Siswa */}
-                <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-[11px]">
-                  <table className="w-full border-collapse">
-                    <tbody>
-                      <tr className="align-top">
-                        <td className="py-0.5 w-32">Nama Peserta Didik</td>
-                        <td className="py-0.5 w-3">:</td>
-                        <td className="py-0.5 font-bold uppercase">{s.nama}</td>
-                      </tr>
-                      <tr className="align-top">
-                        <td className="py-0.5">NIS / NISN</td>
-                        <td className="py-0.5">:</td>
-                        <td className="py-0.5 font-mono">{nisNisnLabel}</td>
-                      </tr>
-                      <tr className="align-top">
-                        <td className="py-0.5">Sekolah</td>
-                        <td className="py-0.5">:</td>
-                        <td className="py-0.5">{pengaturan.nama_sekolah}</td>
-                      </tr>
-                      <tr className="align-top">
-                        <td className="py-0.5">Alamat</td>
-                        <td className="py-0.5">:</td>
-                        <td className="py-0.5">{pengaturan.alamat_sekolah || '-'}</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                        {/* Identitas Singkat Siswa */}
+                        <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-[11px]">
+                          <table className="w-full border-collapse">
+                            <tbody>
+                              <tr className="align-top">
+                                <td className="py-0.5 w-32">Nama Peserta Didik</td>
+                                <td className="py-0.5 w-3">:</td>
+                                <td className="py-0.5 font-bold uppercase">{s.nama}</td>
+                              </tr>
+                              <tr className="align-top">
+                                <td className="py-0.5">NIS / NISN</td>
+                                <td className="py-0.5">:</td>
+                                <td className="py-0.5 font-mono">{nisNisnLabel}</td>
+                              </tr>
+                              <tr className="align-top">
+                                <td className="py-0.5">Sekolah</td>
+                                <td className="py-0.5">:</td>
+                                <td className="py-0.5">{pengaturan.nama_sekolah}</td>
+                              </tr>
+                              <tr className="align-top">
+                                <td className="py-0.5">Alamat</td>
+                                <td className="py-0.5">:</td>
+                                <td className="py-0.5">{pengaturan.alamat_sekolah || '-'}</td>
+                              </tr>
+                            </tbody>
+                          </table>
 
-                  <table className="w-full border-collapse">
-                    <tbody>
-                      <tr className="align-top">
-                        <td className="py-0.5 w-28">Kelas</td>
-                        <td className="py-0.5 w-3">:</td>
-                        <td className="py-0.5 font-semibold">{s.kelas}</td>
-                      </tr>
-                      <tr className="align-top">
-                        <td className="py-0.5">Fase</td>
-                        <td className="py-0.5">:</td>
-                        <td className="py-0.5">{fase}</td>
-                      </tr>
-                      <tr className="align-top">
-                        <td className="py-0.5">Semester</td>
-                        <td className="py-0.5">:</td>
-                        <td className="py-0.5">{pengaturan.semester || 'Ganjil'}</td>
-                      </tr>
-                      <tr className="align-top">
-                        <td className="py-0.5">Tahun Ajaran</td>
-                        <td className="py-0.5">:</td>
-                        <td className="py-0.5 font-mono">{pengaturan.tahun_ajaran || '2026/2027'}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                          <table className="w-full border-collapse">
+                            <tbody>
+                              <tr className="align-top">
+                                <td className="py-0.5 w-28">Kelas</td>
+                                <td className="py-0.5 w-3">:</td>
+                                <td className="py-0.5 font-semibold">{s.kelas}</td>
+                              </tr>
+                              <tr className="align-top">
+                                <td className="py-0.5">Fase</td>
+                                <td className="py-0.5">:</td>
+                                <td className="py-0.5">{fase}</td>
+                              </tr>
+                              <tr className="align-top">
+                                <td className="py-0.5">Semester</td>
+                                <td className="py-0.5">:</td>
+                                <td className="py-0.5">{semester}</td>
+                              </tr>
+                              <tr className="align-top">
+                                <td className="py-0.5">Tahun Ajaran</td>
+                                <td className="py-0.5">:</td>
+                                <td className="py-0.5 font-mono">{tahunAjaran}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
 
-                {/* A & B. Nilai Akademik dan Capaian Kompetensi */}
-                <div className="space-y-1.5">
-                  <div className="rapor-heading-keep font-display text-[11.5px] font-bold">
-                    A &amp; B. Nilai Akademik dan Capaian Kompetensi
-                  </div>
-                  <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
-                    <thead>
-                      <tr className="bg-slate-100 font-bold text-center">
-                        <th className="border border-slate-800 py-1.5 px-1.5 w-8">No</th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left w-44">
-                          Mata Pelajaran
-                        </th>
-                        <th className="border border-slate-800 py-1.5 px-1.5 w-11">KKM</th>
-                        <th className="border border-slate-800 py-1.5 px-1.5 w-14">Nilai Akhir</th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left">
-                          Capaian Kompetensi
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {academicMapels.map((m, idx) => {
-                        const n = nilaiMap.get(`${s.id}|${m.id}`);
-                        const na = n?.nilai_akhir ?? null;
-                        const capaian = capaianMap.get(`${s.id}|${m.id}`) || '';
-                        const displayMapel = (m.nama_rapor || '').trim() || m.nama;
-                        return (
-                          <tr key={m.id} className="rapor-avoid-break align-top">
-                            <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
-                              {idx + 1}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-2 font-medium">
-                              {displayMapel}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
-                              {m.kkm}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono font-bold tabular-nums">
-                              {na !== null ? na : '-'}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-2 leading-snug">
-                              {capaian || '-'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                        {/* A & B. Nilai Akademik dan Capaian Kompetensi */}
+                        <div className="space-y-1.5">
+                          <div className="rapor-heading-keep font-display text-[11.5px] font-bold">
+                            A &amp; B. Nilai Akademik dan Capaian Kompetensi
+                          </div>
+                          <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
+                            <thead>
+                              <tr className="bg-slate-100 font-bold text-center">
+                                <th className="border border-slate-800 py-1.5 px-1.5 w-8">No</th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left w-44">
+                                  Mata Pelajaran
+                                </th>
+                                <th className="border border-slate-800 py-1.5 px-1.5 w-11">KKM</th>
+                                <th className="border border-slate-800 py-1.5 px-1.5 w-14">
+                                  Nilai Akhir
+                                </th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left">
+                                  Capaian Kompetensi
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {mulokMapels.length > 0 ? (
+                                <>
+                                  {umumMapels.length > 0 && (
+                                    <tr className="bg-slate-50 font-bold">
+                                      <td
+                                        colSpan={5}
+                                        className="border border-slate-800 py-1 px-2 text-left"
+                                      >
+                                        A. Mata Pelajaran Umum / Wajib
+                                      </td>
+                                    </tr>
+                                  )}
+                                  {umumMapels.map((m, idx) => {
+                                    const n = nilaiMap.get(`${s.id}|${m.id}`);
+                                    const na = n?.nilai_akhir ?? null;
+                                    const capaian = capaianMap.get(`${s.id}|${m.id}`) || '';
+                                    const displayMapel = (m.nama_rapor || '').trim() || m.nama;
+                                    return (
+                                      <tr key={m.id} className="rapor-avoid-break align-top">
+                                        <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
+                                          {idx + 1}
+                                        </td>
+                                        <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                          {displayMapel}
+                                        </td>
+                                        <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
+                                          {m.kkm}
+                                        </td>
+                                        <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono font-bold tabular-nums">
+                                          {na !== null ? na : '-'}
+                                        </td>
+                                        <td className="border border-slate-800 py-1.5 px-2 leading-snug">
+                                          {capaian || '-'}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                  <tr className="bg-slate-50 font-bold">
+                                    <td
+                                      colSpan={5}
+                                      className="border border-slate-800 py-1 px-2 text-left"
+                                    >
+                                      B. Muatan Lokal
+                                    </td>
+                                  </tr>
+                                  {mulokMapels.map((m, idx) => {
+                                    const n = nilaiMap.get(`${s.id}|${m.id}`);
+                                    const na = n?.nilai_akhir ?? null;
+                                    const capaian = capaianMap.get(`${s.id}|${m.id}`) || '';
+                                    const displayMapel = (m.nama_rapor || '').trim() || m.nama;
+                                    return (
+                                      <tr key={m.id} className="rapor-avoid-break align-top">
+                                        <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
+                                          {idx + 1}
+                                        </td>
+                                        <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                          {displayMapel}
+                                        </td>
+                                        <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
+                                          {m.kkm}
+                                        </td>
+                                        <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono font-bold tabular-nums">
+                                          {na !== null ? na : '-'}
+                                        </td>
+                                        <td className="border border-slate-800 py-1.5 px-2 leading-snug">
+                                          {capaian || '-'}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </>
+                              ) : (
+                                academicMapels.map((m, idx) => {
+                                  const n = nilaiMap.get(`${s.id}|${m.id}`);
+                                  const na = n?.nilai_akhir ?? null;
+                                  const capaian = capaianMap.get(`${s.id}|${m.id}`) || '';
+                                  const displayMapel = (m.nama_rapor || '').trim() || m.nama;
+                                  return (
+                                    <tr key={m.id} className="rapor-avoid-break align-top">
+                                      <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
+                                        {idx + 1}
+                                      </td>
+                                      <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                        {displayMapel}
+                                      </td>
+                                      <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
+                                        {m.kkm}
+                                      </td>
+                                      <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono font-bold tabular-nums">
+                                        {na !== null ? na : '-'}
+                                      </td>
+                                      <td className="border border-slate-800 py-1.5 px-2 leading-snug">
+                                        {capaian || '-'}
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
 
-                {/* C. 8 Dimensi Profil Lulusan */}
-                <div className="space-y-1.5">
-                  <div className="rapor-heading-keep font-display text-[11.5px] font-bold">
-                    C. Dimensi Profil Lulusan
-                  </div>
-                  <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
-                    <thead>
-                      <tr className="bg-slate-100 font-bold text-center">
-                        <th className="border border-slate-800 py-1.5 px-1.5 w-8">No</th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left w-44">
-                          Dimensi
-                        </th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left w-36">
-                          Predikat
-                        </th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left">Deskripsi</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {dimensiMeta.map((dim, idx) => {
-                        const row = sProfil?.get(dim.kode);
-                        return (
-                          <tr key={dim.kode} className="rapor-avoid-break align-top">
-                            <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
-                              {idx + 1}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-2 font-medium">
-                              {dim.nama}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-2 font-medium">
-                              {row?.predikat || '-'}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-2 leading-snug">
-                              {row?.deskripsi || '-'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                        {/* C. 8 Dimensi Profil Lulusan */}
+                        <div className="space-y-1.5">
+                          <div className="rapor-heading-keep font-display text-[11.5px] font-bold">
+                            C. Dimensi Profil Lulusan
+                          </div>
+                          <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
+                            <thead>
+                              <tr className="bg-slate-100 font-bold text-center">
+                                <th className="border border-slate-800 py-1.5 px-1.5 w-8">No</th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left w-44">
+                                  Dimensi
+                                </th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left w-36">
+                                  Predikat
+                                </th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left">
+                                  Deskripsi
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {dimensiMeta.map((dim, idx) => {
+                                const row = sProfil?.get(dim.kode);
+                                return (
+                                  <tr key={dim.kode} className="rapor-avoid-break align-top">
+                                    <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono tabular-nums">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                      {dim.nama}
+                                    </td>
+                                    <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                      {row?.predikat || '-'}
+                                    </td>
+                                    <td className="border border-slate-800 py-1.5 px-2 leading-snug">
+                                      {row?.deskripsi || '-'}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
 
-                {/* D. Program Unggulan */}
-                <div className="rapor-avoid-break space-y-1.5">
-                  <div className="font-display text-[11.5px] font-bold">D. Program Unggulan</div>
-                  <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
-                    <thead>
-                      <tr className="bg-slate-100 font-bold text-center">
-                        <th className="border border-slate-800 py-1.5 px-1.5 w-8">No</th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left w-36">
-                          Program
-                        </th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left w-32">
-                          Kelas / Tingkatan
-                        </th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left w-28">
-                          Predikat
-                        </th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left">Keterangan</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr className="align-top">
-                        <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono">
-                          1
-                        </td>
-                        <td className="border border-slate-800 py-1.5 px-2 font-medium">
-                          {sProg?.utama?.program || 'Kitab Kuning / Tahfizh'}
-                        </td>
-                        <td className="border border-slate-800 py-1.5 px-2">
-                          {sProg?.utama?.kelas_program || '-'}
-                        </td>
-                        <td className="border border-slate-800 py-1.5 px-2 font-medium">
-                          {utamaPredikat || '-'}
-                        </td>
-                        <td className="border border-slate-800 py-1.5 px-2">
-                          {utamaKeterangan || '-'}
-                        </td>
-                      </tr>
-                      <tr className="align-top">
-                        <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono">
-                          2
-                        </td>
-                        <td className="border border-slate-800 py-1.5 px-2 font-medium">KANVAS</td>
-                        <td className="border border-slate-800 py-1.5 px-2">
-                          {sProg?.kanvas?.kelas_program || '-'}
-                        </td>
-                        <td className="border border-slate-800 py-1.5 px-2 font-medium">
-                          {sProg?.kanvas?.predikat || '-'}
-                        </td>
-                        <td className="border border-slate-800 py-1.5 px-2">
-                          {sProg?.kanvas?.keterangan || '-'}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                        {/* D. Program Unggulan */}
+                        <div className="rapor-avoid-break space-y-1.5">
+                          <div className="font-display text-[11.5px] font-bold">
+                            D. Program Unggulan
+                          </div>
+                          <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
+                            <thead>
+                              <tr className="bg-slate-100 font-bold text-center">
+                                <th className="border border-slate-800 py-1.5 px-1.5 w-8">No</th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left w-36">
+                                  Program
+                                </th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left w-32">
+                                  Kelas / Tingkatan
+                                </th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left w-28">
+                                  Predikat
+                                </th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left">
+                                  Keterangan
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr className="align-top">
+                                <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono">
+                                  1
+                                </td>
+                                <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                  {sProg?.utama?.program || '-'}
+                                </td>
+                                <td className="border border-slate-800 py-1.5 px-2">
+                                  {sProg?.utama?.kelas_program || '-'}
+                                </td>
+                                <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                  {utamaPredikat || '-'}
+                                </td>
+                                <td className="border border-slate-800 py-1.5 px-2">
+                                  {utamaKeterangan || '-'}
+                                </td>
+                              </tr>
+                              <tr className="align-top">
+                                <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono">
+                                  2
+                                </td>
+                                <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                  KANVAS
+                                </td>
+                                <td className="border border-slate-800 py-1.5 px-2">
+                                  {sProg?.kanvas?.kelas_program || '-'}
+                                </td>
+                                <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                  {sProg?.kanvas?.predikat || '-'}
+                                </td>
+                                <td className="border border-slate-800 py-1.5 px-2">
+                                  {sProg?.kanvas?.keterangan || '-'}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
 
-                {/* E. Ekstrakurikuler */}
-                <div className="rapor-avoid-break space-y-1.5">
-                  <div className="font-display text-[11.5px] font-bold">E. Ekstrakurikuler</div>
-                  <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
-                    <thead>
-                      <tr className="bg-slate-100 font-bold text-center">
-                        <th className="border border-slate-800 py-1.5 px-1.5 w-8">No</th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left w-44">
-                          Kegiatan Ekstrakurikuler
-                        </th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left w-28">
-                          Predikat
-                        </th>
-                        <th className="border border-slate-800 py-1.5 px-2 text-left">Keterangan</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sEkskul.length === 0 ? (
-                        <tr>
-                          <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono">
-                            1
-                          </td>
-                          <td className="border border-slate-800 py-1.5 px-2">-</td>
-                          <td className="border border-slate-800 py-1.5 px-2">-</td>
-                          <td className="border border-slate-800 py-1.5 px-2">-</td>
-                        </tr>
-                      ) : (
-                        sEkskul.map((ex, idx) => (
-                          <tr key={`${ex.nama_ekskul}-${idx}`} className="align-top">
-                            <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono">
-                              {idx + 1}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-2 font-medium">
-                              {ex.nama_ekskul}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-2">
-                              {ex.predikat || '-'}
-                            </td>
-                            <td className="border border-slate-800 py-1.5 px-2">
-                              {ex.keterangan || '-'}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                        {/* E. Ekstrakurikuler */}
+                        <div className="rapor-avoid-break space-y-1.5">
+                          <div className="font-display text-[11.5px] font-bold">
+                            E. Ekstrakurikuler
+                          </div>
+                          <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
+                            <thead>
+                              <tr className="bg-slate-100 font-bold text-center">
+                                <th className="border border-slate-800 py-1.5 px-1.5 w-8">No</th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left w-44">
+                                  Kegiatan Ekstrakurikuler
+                                </th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left w-28">
+                                  Predikat
+                                </th>
+                                <th className="border border-slate-800 py-1.5 px-2 text-left">
+                                  Keterangan
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {sEkskul.length === 0 ? (
+                                <tr>
+                                  <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono">
+                                    1
+                                  </td>
+                                  <td className="border border-slate-800 py-1.5 px-2">-</td>
+                                  <td className="border border-slate-800 py-1.5 px-2">-</td>
+                                  <td className="border border-slate-800 py-1.5 px-2">-</td>
+                                </tr>
+                              ) : (
+                                sEkskul.map((ex, idx) => (
+                                  <tr key={`${ex.nama_ekskul}-${idx}`} className="align-top">
+                                    <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="border border-slate-800 py-1.5 px-2 font-medium">
+                                      {ex.nama_ekskul}
+                                    </td>
+                                    <td className="border border-slate-800 py-1.5 px-2">
+                                      {ex.predikat || '-'}
+                                    </td>
+                                    <td className="border border-slate-800 py-1.5 px-2">
+                                      {ex.keterangan || '-'}
+                                    </td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
 
-                {/* F. Ketidakhadiran & G. Catatan Wali Kelas */}
-                <div className="rapor-avoid-break grid grid-cols-12 gap-4 items-stretch">
-                  <div className="col-span-5 space-y-1.5">
-                    <div className="font-display text-[11.5px] font-bold">F. Ketidakhadiran</div>
-                    <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
-                      <tbody>
-                        <tr>
-                          <td className="border border-slate-800 py-1.5 px-2">Sakit</td>
-                          <td className="border border-slate-800 py-1.5 px-2 text-right font-mono w-20">
-                            {sCatatan?.sakit ?? 0} hari
-                          </td>
-                        </tr>
-                        <tr>
-                          <td className="border border-slate-800 py-1.5 px-2">Izin</td>
-                          <td className="border border-slate-800 py-1.5 px-2 text-right font-mono">
-                            {sCatatan?.izin ?? 0} hari
-                          </td>
-                        </tr>
-                        <tr>
-                          <td className="border border-slate-800 py-1.5 px-2">Tanpa Keterangan</td>
-                          <td className="border border-slate-800 py-1.5 px-2 text-right font-mono">
-                            {sCatatan?.tanpa_keterangan ?? 0} hari
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+                        {/* F. Ketidakhadiran & G. Catatan Wali Kelas */}
+                        <div className="rapor-avoid-break grid grid-cols-12 gap-4 items-stretch">
+                          <div className="col-span-5 space-y-1.5">
+                            <div className="font-display text-[11.5px] font-bold">
+                              F. Ketidakhadiran
+                            </div>
+                            <table className="w-full border-collapse border border-slate-800 text-[10.5px]">
+                              <tbody>
+                                <tr>
+                                  <td className="border border-slate-800 py-1.5 px-2">Sakit</td>
+                                  <td className="border border-slate-800 py-1.5 px-2 text-right font-mono w-20">
+                                    {sCatatan?.sakit ?? 0} hari
+                                  </td>
+                                </tr>
+                                <tr>
+                                  <td className="border border-slate-800 py-1.5 px-2">Izin</td>
+                                  <td className="border border-slate-800 py-1.5 px-2 text-right font-mono">
+                                    {sCatatan?.izin ?? 0} hari
+                                  </td>
+                                </tr>
+                                <tr>
+                                  <td className="border border-slate-800 py-1.5 px-2">
+                                    Tanpa Keterangan
+                                  </td>
+                                  <td className="border border-slate-800 py-1.5 px-2 text-right font-mono">
+                                    {sCatatan?.tanpa_keterangan ?? 0} hari
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
 
-                  <div className="col-span-7 space-y-1.5 flex flex-col">
-                    <div className="font-display text-[11.5px] font-bold">
-                      G. Catatan Wali Kelas
-                    </div>
-                    <div className="flex-1 border border-slate-800 p-2.5 text-[10.5px] leading-snug min-h-[76px]">
-                      {(sCatatan?.catatan_wali || '').trim() || '-'}
-                    </div>
-                  </div>
-                </div>
+                          <div className="col-span-7 space-y-1.5 flex flex-col">
+                            <div className="font-display text-[11.5px] font-bold">
+                              G. Catatan Wali Kelas
+                            </div>
+                            <div className="flex-1 border border-slate-800 p-2.5 text-[10.5px] leading-snug min-h-[76px]">
+                              {(sCatatan?.catatan_wali || '').trim() || '-'}
+                            </div>
+                          </div>
+                        </div>
 
-                {/* Blok Tanda Tangan */}
-                <div className="rapor-avoid-break pt-4 space-y-5 text-[11px]">
-                  <div className="grid grid-cols-2 gap-8">
-                    <div className="pl-2">
-                      <div>Mengetahui,</div>
-                      <div>Orang Tua / Wali,</div>
-                      <div className="h-14" />
-                      <div>( ........................................ )</div>
-                    </div>
+                        {/* H. Keputusan Kenaikan Kelas / Kelulusan (Semester Genap) */}
+                        {showKeputusanBox && (
+                          <div className="rapor-avoid-break space-y-1.5">
+                            <div className="font-display text-[11.5px] font-bold">
+                              H. Keputusan Kenaikan Kelas / Kelulusan
+                            </div>
+                            <div className="border border-slate-800 px-3 py-2 text-[10.5px] leading-snug">
+                              Berdasarkan pencapaian seluruh kompetensi peserta didik pada semester
+                              genap tahun ajaran {tahunAjaran}, peserta didik dinyatakan:{' '}
+                              <span className="font-bold underline">
+                                {keputusanText || '........................................................'}
+                              </span>
+                            </div>
+                          </div>
+                        )}
 
-                    <div className="pl-6">
-                      <div>
-                        {kotaTtd}, {tanggalRapor}
-                      </div>
-                      <div>Wali Kelas {s.kelas},</div>
-                      <div className="h-14" />
-                      <div className="font-bold underline">{namaWali}</div>
-                      <div className="font-mono text-[10.5px]">NIP. {nipWali}</div>
-                    </div>
-                  </div>
+                        {/* Blok Tanda Tangan */}
+                        <div className="rapor-avoid-break pt-3 space-y-4 text-[11px]">
+                          <div className="grid grid-cols-2 gap-8">
+                            <div className="pl-2">
+                              <div>Mengetahui,</div>
+                              <div>Orang Tua / Wali,</div>
+                              <div className="h-14" />
+                              <div>( ........................................ )</div>
+                            </div>
 
-                  <div className="flex justify-center">
-                    <div className="w-64 text-left">
-                      <div>Mengetahui,</div>
-                      <div>Kepala Sekolah,</div>
-                      <div className="h-14" />
-                      <div className="font-bold underline">{namaKepsek}</div>
-                      <div className="font-mono text-[10.5px]">NIP. {nipKepsek}</div>
-                    </div>
-                  </div>
-                </div>
+                            <div className="pl-6">
+                              <div>
+                                {kotaTtd}, {tanggalRapor}
+                              </div>
+                              <div>Wali Kelas {s.kelas},</div>
+                              <div className="h-14" />
+                              <div className="font-bold underline">{namaWali}</div>
+                              <div className="font-mono text-[10.5px]">NIP. {nipWali}</div>
+                            </div>
+                          </div>
+
+                          <div className="flex justify-center">
+                            <div className="w-64 text-left">
+                              <div>Mengetahui,</div>
+                              <div>Kepala Sekolah,</div>
+                              <div className="h-14" />
+                              <div className="font-bold underline">{namaKepsek}</div>
+                              <div className="font-mono text-[10.5px]">NIP. {nipKepsek}</div>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </section>
             )}
           </Fragment>
