@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState, type FormEvent} from 'react';
 import {apiFetch, apiFetchCached} from '../lib/api';
+import {readViewState, writeViewState} from '../lib/viewStateCache';
 import {
   convertNilaiToPredikat,
   DEFAULT_KONVERSI_PROGRAM,
@@ -77,7 +78,16 @@ export function AdminProgramPanel({
   onDataChanged,
 }: Props) {
   const toast = useToast();
-  const [mode, setMode] = useState<ProgramSubMode>('kelas_program');
+  const savedProgramUi = readViewState<{
+    mode: ProgramSubMode;
+    filterKelas: string;
+    searchSiswa: string;
+  }>('admin_program', {
+    mode: 'kelas_program',
+    filterKelas: activeKelasList[0]?.nama || '',
+    searchSiswa: '',
+  });
+  const [mode, setMode] = useState<ProgramSubMode>(savedProgramUi.mode);
   const [programKelasList, setProgramKelasList] = useState<ProgramKelasItem[]>([]);
   const [migrationRequired, setMigrationRequired] = useState(false);
   const [loadingMaster, setLoadingMaster] = useState(true);
@@ -103,8 +113,14 @@ export function AdminProgramPanel({
   const [dragOverPkId, setDragOverPkId] = useState<string | null>(null);
 
   // Pemetaan Siswa state
-  const [filterKelas, setFilterKelas] = useState<string>(() => activeKelasList[0]?.nama || '');
-  const [searchSiswa, setSearchSiswa] = useState('');
+  const [filterKelas, setFilterKelas] = useState<string>(
+    () => savedProgramUi.filterKelas || activeKelasList[0]?.nama || ''
+  );
+  const [searchSiswa, setSearchSiswa] = useState(savedProgramUi.searchSiswa);
+
+  useEffect(() => {
+    writeViewState('admin_program', {mode, filterKelas, searchSiswa});
+  }, [mode, filterKelas, searchSiswa]);
   const [mappedStudents, setMappedStudents] = useState<SiswaIdentitas[]>([]);
   const [programMappings, setProgramMappings] = useState<RaporProgramItem[]>([]);
   const [loadingMapping, setLoadingMapping] = useState(false);

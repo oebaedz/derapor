@@ -58,6 +58,7 @@ import {
   normalizeRoleAccessMatrix,
   resolveAccessGroup,
 } from '../lib/permissions';
+import {readNavViewState, readViewState, writeViewState} from '../lib/viewStateCache';
 import type {
   AccessGroupKey,
   AccountPermissionOverride,
@@ -84,6 +85,10 @@ interface Props {
   pengaturan: PengaturanData;
   currentUserId?: string;
   readOnly?: boolean;
+  navKey?: string;
+  isPopRestore?: boolean;
+  initialTab?: string;
+  onTabChange?: (nextTab: string) => void;
   onPengaturanChanged: (next: PengaturanData) => void;
 }
 
@@ -97,6 +102,41 @@ type AdminSubTab =
   | 'akses'
   | 'log'
   | 'profil';
+
+const VALID_ADMIN_TABS: AdminSubTab[] = [
+  'siswa',
+  'kelas_mapel',
+  'program',
+  'akun',
+  'pemetaan',
+  'waha',
+  'akses',
+  'log',
+  'profil',
+];
+
+function isValidAdminSubTab(val: string | undefined): val is AdminSubTab {
+  return Boolean(val && VALID_ADMIN_TABS.includes(val as AdminSubTab));
+}
+
+const ADMIN_VIEW_KEY = 'admin_hub';
+
+interface AdminUiState {
+  tab: AdminSubTab;
+  siswaMode: 'manual' | 'impor_nilai' | 'impor_identitas';
+  kelasMapelMode: 'manual' | 'jadwal' | 'impor';
+  akunMode: 'manual' | 'impor';
+  pemetaanMode: 'manual' | 'impor';
+  siswaFilterKelas: string;
+  siswaSearch: string;
+  showArchivedSiswa: boolean;
+  mappingSearch: string;
+  mappingFilterKelas: string;
+  logFilterKategori: '' | ActivityLogKategori;
+  logFilterKelas: string;
+  logSearch: string;
+  logLimit: 150 | 300;
+}
 type AdminGroupTab = 'akademik' | 'program' | 'guru' | 'pengaturan';
 
 function getAdminGroupForTab(subTab: AdminSubTab): AdminGroupTab {
@@ -135,6 +175,10 @@ export function AdminHubView({
   pengaturan,
   currentUserId,
   readOnly = false,
+  navKey,
+  isPopRestore,
+  initialTab,
+  onTabChange,
   onPengaturanChanged,
 }: Props) {
   const toast = useToast();
@@ -144,15 +188,42 @@ export function AdminHubView({
   const canManageDeadlines = isFullAdmin || hasPermission(user, pengaturan, 'admin.kelola_deadline');
   const canBroadcastWa = isFullAdmin || hasPermission(user, pengaturan, 'wa.admin_broadcast');
 
+  const defaultTab: AdminSubTab = !isBroadViewer
+    ? canManageDeadlines
+      ? 'kelas_mapel'
+      : 'waha'
+    : 'siswa';
+  const defaultUiState: AdminUiState = {
+    tab: isValidAdminSubTab(initialTab) ? initialTab : defaultTab,
+    siswaMode: 'manual',
+    kelasMapelMode: !isBroadViewer && canManageDeadlines ? 'jadwal' : 'manual',
+    akunMode: 'manual',
+    pemetaanMode: 'manual',
+    siswaFilterKelas: '',
+    siswaSearch: '',
+    showArchivedSiswa: false,
+    mappingSearch: '',
+    mappingFilterKelas: '',
+    logFilterKategori: '',
+    logFilterKelas: '',
+    logSearch: '',
+    logLimit: 150,
+  };
+  const resolvedAdminUi = isPopRestore
+    ? readNavViewState(navKey, ADMIN_VIEW_KEY, defaultUiState)
+    : readViewState(ADMIN_VIEW_KEY, defaultUiState);
+
   const [tab, setTab] = useState<AdminSubTab>(() =>
-    !isBroadViewer ? (canManageDeadlines ? 'kelas_mapel' : 'waha') : 'siswa'
+    isValidAdminSubTab(initialTab) ? initialTab : resolvedAdminUi.tab
   );
-  const [siswaMode, setSiswaMode] = useState<'manual' | 'impor_nilai' | 'impor_identitas'>('manual');
+  const [siswaMode, setSiswaMode] = useState<'manual' | 'impor_nilai' | 'impor_identitas'>(
+    resolvedAdminUi.siswaMode
+  );
   const [kelasMapelMode, setKelasMapelMode] = useState<'manual' | 'jadwal' | 'impor'>(() =>
-    !isBroadViewer && canManageDeadlines ? 'jadwal' : 'manual'
+    !isBroadViewer && canManageDeadlines ? 'jadwal' : resolvedAdminUi.kelasMapelMode
   );
-  const [akunMode, setAkunMode] = useState<'manual' | 'impor'>('manual');
-  const [pemetaanMode, setPemetaanMode] = useState<'manual' | 'impor'>('manual');
+  const [akunMode, setAkunMode] = useState<'manual' | 'impor'>(resolvedAdminUi.akunMode);
+  const [pemetaanMode, setPemetaanMode] = useState<'manual' | 'impor'>(resolvedAdminUi.pemetaanMode);
   const [kelasList, setKelasList] = useState<KelasItem[]>(
     () => getApiCache<{kelas: KelasItem[]}>('/api/admin/kelas')?.kelas ?? []
   );
@@ -220,9 +291,9 @@ export function AdminHubView({
   const [togglingSwitch, setTogglingSwitch] = useState<string | null>(null);
 
   // Siswa Tab state
-  const [siswaFilterKelas, setSiswaFilterKelas] = useState('');
-  const [siswaSearch, setSiswaSearch] = useState('');
-  const [showArchivedSiswa, setShowArchivedSiswa] = useState(false);
+  const [siswaFilterKelas, setSiswaFilterKelas] = useState(resolvedAdminUi.siswaFilterKelas);
+  const [siswaSearch, setSiswaSearch] = useState(resolvedAdminUi.siswaSearch);
+  const [showArchivedSiswa, setShowArchivedSiswa] = useState(resolvedAdminUi.showArchivedSiswa);
   const [newSiswaNama, setNewSiswaNama] = useState('');
   const [newSiswaNisn, setNewSiswaNisn] = useState('');
   const [newSiswaKelas, setNewSiswaKelas] = useState('');
@@ -306,16 +377,23 @@ export function AdminHubView({
   const [editMapKelas, setEditMapKelas] = useState('');
   const [editMapMapelId, setEditMapMapelId] = useState('');
   const [confirmDeleteMapId, setConfirmDeleteMapId] = useState<string | null>(null);
-  const [mappingSearch, setMappingSearch] = useState('');
-  const [mappingFilterKelas, setMappingFilterKelas] = useState('');
+  const [mappingSearch, setMappingSearch] = useState(resolvedAdminUi.mappingSearch);
+  const [mappingFilterKelas, setMappingFilterKelas] = useState(resolvedAdminUi.mappingFilterKelas);
 
   // Activity Logs state
   const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsMigrationRequired, setLogsMigrationRequired] = useState(false);
-  const [logFilterKategori, setLogFilterKategori] = useState<'' | ActivityLogKategori>('');
-  const [logFilterKelas, setLogFilterKelas] = useState('');
-  const [logSearch, setLogSearch] = useState('');
+  const [logFilterKategori, setLogFilterKategori] = useState<'' | ActivityLogKategori>(
+    resolvedAdminUi.logFilterKategori
+  );
+  const [logFilterKelas, setLogFilterKelas] = useState(resolvedAdminUi.logFilterKelas);
+  const [logSearch, setLogSearch] = useState(resolvedAdminUi.logSearch);
+  const [debouncedLogSearch, setDebouncedLogSearch] = useState(
+    () => resolvedAdminUi.logSearch.trim()
+  );
+  const [logLimit, setLogLimit] = useState<150 | 300>(resolvedAdminUi.logLimit);
+  const logReqSeqRef = useRef(0);
 
   const examCode = getExamShortCode(pengaturan.judul_sumatif);
 
@@ -337,6 +415,85 @@ export function AdminHubView({
     roleAccessLatestRef.current = syncedRoleAccess;
     setRoleAccessDraft(syncedRoleAccess);
   }, [pengaturan]);
+
+  useEffect(() => {
+    if (isPopRestore && navKey) {
+      const snap = readNavViewState<AdminUiState>(navKey, ADMIN_VIEW_KEY, {
+        tab: isValidAdminSubTab(initialTab) ? initialTab : defaultTab,
+        siswaMode: 'manual',
+        kelasMapelMode: !isBroadViewer && canManageDeadlines ? 'jadwal' : 'manual',
+        akunMode: 'manual',
+        pemetaanMode: 'manual',
+        siswaFilterKelas: '',
+        siswaSearch: '',
+        showArchivedSiswa: false,
+        mappingSearch: '',
+        mappingFilterKelas: '',
+        logFilterKategori: '',
+        logFilterKelas: '',
+        logSearch: '',
+        logLimit: 150,
+      });
+      setTab(isValidAdminSubTab(initialTab) ? initialTab : snap.tab);
+      setSiswaMode(snap.siswaMode);
+      setKelasMapelMode(snap.kelasMapelMode);
+      setAkunMode(snap.akunMode);
+      setPemetaanMode(snap.pemetaanMode);
+      setSiswaFilterKelas(snap.siswaFilterKelas);
+      setSiswaSearch(snap.siswaSearch);
+      setShowArchivedSiswa(snap.showArchivedSiswa);
+      setMappingSearch(snap.mappingSearch);
+      setMappingFilterKelas(snap.mappingFilterKelas);
+      setLogFilterKategori(snap.logFilterKategori);
+      setLogFilterKelas(snap.logFilterKelas);
+      setLogSearch(snap.logSearch);
+      setDebouncedLogSearch(snap.logSearch.trim());
+      setLogLimit(snap.logLimit);
+      return;
+    }
+    if (isValidAdminSubTab(initialTab)) {
+      setTab(initialTab);
+    }
+  }, [isPopRestore, navKey, initialTab, defaultTab, isBroadViewer, canManageDeadlines]);
+
+  useEffect(() => {
+    writeViewState<AdminUiState>(
+      ADMIN_VIEW_KEY,
+      {
+        tab,
+        siswaMode,
+        kelasMapelMode,
+        akunMode,
+        pemetaanMode,
+        siswaFilterKelas,
+        siswaSearch,
+        showArchivedSiswa,
+        mappingSearch,
+        mappingFilterKelas,
+        logFilterKategori,
+        logFilterKelas,
+        logSearch,
+        logLimit,
+      },
+      navKey
+    );
+  }, [
+    tab,
+    siswaMode,
+    kelasMapelMode,
+    akunMode,
+    pemetaanMode,
+    siswaFilterKelas,
+    siswaSearch,
+    showArchivedSiswa,
+    mappingSearch,
+    mappingFilterKelas,
+    logFilterKategori,
+    logFilterKelas,
+    logSearch,
+    logLimit,
+    navKey,
+  ]);
 
   useEffect(() => {
     if (!isBroadViewer) {
@@ -370,26 +527,38 @@ export function AdminHubView({
     }
   }, [mapelList, deadlineDrafts, syncDeadlineDraftsFromMapel]);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedLogSearch(logSearch.trim());
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [logSearch]);
+
   const loadActivityLogs = useCallback(async () => {
     if (!isBroadViewer) return;
+    const reqSeq = ++logReqSeqRef.current;
     setLogsLoading(true);
     try {
       const q = new URLSearchParams();
       if (logFilterKategori) q.set('kategori', logFilterKategori);
       if (logFilterKelas) q.set('kelas', logFilterKelas);
-      if (logSearch.trim()) q.set('search', logSearch.trim());
-      q.set('limit', '150');
-      const res = await apiFetch<{items: ActivityLogItem[]; migration_required?: boolean}>(
+      if (debouncedLogSearch) q.set('search', debouncedLogSearch);
+      q.set('limit', String(logLimit));
+      const res = await apiFetch<{logs?: ActivityLogItem[]; items?: ActivityLogItem[]; migration_required?: boolean}>(
         `/api/admin/activity-logs?${q.toString()}`
       );
-      setActivityLogs(res.items || []);
+      if (reqSeq !== logReqSeqRef.current) return;
+      setActivityLogs(res.logs ?? res.items ?? []);
       setLogsMigrationRequired(Boolean(res.migration_required));
     } catch (err) {
+      if (reqSeq !== logReqSeqRef.current) return;
       toast.error(err instanceof Error ? err.message : 'Gagal memuat log aktivitas.');
     } finally {
-      setLogsLoading(false);
+      if (reqSeq === logReqSeqRef.current) {
+        setLogsLoading(false);
+      }
     }
-  }, [isBroadViewer, logFilterKategori, logFilterKelas, logSearch, toast]);
+  }, [isBroadViewer, logFilterKategori, logFilterKelas, debouncedLogSearch, logLimit, toast]);
 
   useEffect(() => {
     if (tab === 'log' && isBroadViewer) {
@@ -1565,7 +1734,10 @@ export function AdminHubView({
                       key={g.id}
                       type="button"
                       onClick={() => {
-                        if (!active) setTab(g.defaultTab);
+                        if (!active) {
+                          setTab(g.defaultTab);
+                          onTabChange?.(g.defaultTab);
+                        }
                       }}
                       className={`min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-4 rounded-lg text-[11px] sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                         active
@@ -1588,7 +1760,12 @@ export function AdminHubView({
                     <button
                       key={t.id}
                       type="button"
-                      onClick={() => setTab(t.id)}
+                      onClick={() => {
+                        if (!active) {
+                          setTab(t.id);
+                          onTabChange?.(t.id);
+                        }
+                      }}
                       className={`min-h-[36px] px-2.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                         active
                           ? 'bg-teal-700 text-white shadow-xs'
@@ -2144,7 +2321,7 @@ export function AdminHubView({
               </select>
             </div>
 
-            <div className="sm:col-span-6 relative">
+            <div className="sm:col-span-4 relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -2154,7 +2331,39 @@ export function AdminHubView({
                 className="w-full min-h-[38px] pl-9 pr-3 rounded-xl border border-slate-300 text-xs sm:text-sm"
               />
             </div>
+
+            <div className="sm:col-span-2">
+              <select
+                value={logLimit}
+                onChange={(e) => setLogLimit(Number(e.target.value) === 300 ? 300 : 150)}
+                aria-label="Jumlah maksimal catatan log"
+                className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-800"
+              >
+                <option value={150}>150 Terbaru</option>
+                <option value={300}>300 Terbaru</option>
+              </select>
+            </div>
           </div>
+
+          {!logsLoading && activityLogs.length > 0 && (
+            <div className="text-[11px] text-slate-500 flex items-center justify-between gap-2">
+              <span>Menampilkan {activityLogs.length} catatan aktivitas terbaru.</span>
+              {(logFilterKategori || logFilterKelas || logSearch) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLogFilterKategori('');
+                    setLogFilterKelas('');
+                    setLogSearch('');
+                    setDebouncedLogSearch('');
+                  }}
+                  className="text-teal-700 font-semibold hover:underline cursor-pointer"
+                >
+                  Reset Filter
+                </button>
+              )}
+            </div>
+          )}
 
           {logsLoading && activityLogs.length === 0 ? (
             <div className="space-y-2">
@@ -2163,8 +2372,22 @@ export function AdminHubView({
               ))}
             </div>
           ) : activityLogs.length === 0 ? (
-            <div className="p-8 text-center border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-500">
-              Belum ada aktivitas yang tercatat pada filter ini.
+            <div className="p-8 text-center border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-500 space-y-2">
+              <div>Belum ada aktivitas yang tercatat pada filter ini.</div>
+              {(logFilterKategori || logFilterKelas || logSearch) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLogFilterKategori('');
+                    setLogFilterKelas('');
+                    setLogSearch('');
+                    setDebouncedLogSearch('');
+                  }}
+                  className="inline-flex items-center px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Tampilkan Semua Aktivitas
+                </button>
+              )}
             </div>
           ) : (
             <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">

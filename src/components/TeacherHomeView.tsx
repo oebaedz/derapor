@@ -4,6 +4,7 @@ import {apiFetchCached, getApiCache} from '../lib/api';
 import {getMapelDeadlineStatus} from '../lib/deadline';
 import {getExamShortCode} from '../lib/examLabel';
 import {hasPermission} from '../lib/permissions';
+import {readNavViewState, writeViewState} from '../lib/viewStateCache';
 import type {
   KanvasAssignmentCard,
   PengaturanData,
@@ -14,6 +15,7 @@ import type {
 interface Props {
   user: SessionUser;
   pengaturan: PengaturanData;
+  navKey?: string;
   onSelectAssignment: (kelas: string, mapelId: string) => void;
   onSelectKanvas?: (programKelasId: string) => void;
   onOpenLegerKelas: (kelas: string) => void;
@@ -219,6 +221,7 @@ function KanvasCardButton({
 export function TeacherHomeView({
   user,
   pengaturan,
+  navKey,
   onSelectAssignment,
   onSelectKanvas,
   onOpenLegerKelas,
@@ -233,7 +236,16 @@ export function TeacherHomeView({
   );
   const [loading, setLoading] = useState(() => !getApiCache('/api/guru/assignments'));
   const [error, setError] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'semua' | 'belum' | 'lengkap'>('semua');
+  const [filterStatus, setFilterStatus] = useState<'semua' | 'belum' | 'lengkap'>(
+    () =>
+      readNavViewState<{filterStatus: 'semua' | 'belum' | 'lengkap'}>(navKey, 'teacher_home', {
+        filterStatus: 'semua',
+      }).filterStatus
+  );
+
+  useEffect(() => {
+    writeViewState('teacher_home', {filterStatus}, navKey);
+  }, [filterStatus, navKey]);
 
   useEffect(() => {
     let active = true;

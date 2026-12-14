@@ -4,6 +4,7 @@ import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {getExamShortCode} from '../lib/examLabel';
 import {exportLegerToExcel} from '../lib/excelExport';
 import {hasPermission} from '../lib/permissions';
+import {readNavViewState, readViewState, writeViewState} from '../lib/viewStateCache';
 import type {
   KelasItem,
   LegerCell,
@@ -20,6 +21,9 @@ interface Props {
   user: SessionUser;
   pengaturan?: PengaturanData;
   initialKelas?: string;
+  navKey?: string;
+  isPopRestore?: boolean;
+  onSelectedKelasChange?: (kelas: string) => void;
 }
 
 interface SelectedCellModal {
@@ -30,9 +34,37 @@ interface SelectedCellModal {
   cell: LegerCell;
 }
 
-export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
+interface LegerUiState {
+  subTab: 'leger' | 'remidi';
+  selectedKelas: string;
+  searchQuery: string;
+  filterRemidiMapel: string;
+}
+
+const LEGER_VIEW_KEY = 'leger_remidi';
+
+export function LegerRemidiView({
+  user,
+  pengaturan,
+  initialKelas,
+  navKey,
+  isPopRestore,
+  onSelectedKelasChange,
+}: Props) {
   const toast = useToast();
-  const initialTargetKelas = initialKelas || 'ALL';
+  const defaultUiState: LegerUiState = {
+    subTab: 'leger',
+    selectedKelas: initialKelas || 'ALL',
+    searchQuery: '',
+    filterRemidiMapel: '',
+  };
+  const resolvedInitialUi = isPopRestore
+    ? readNavViewState(navKey, LEGER_VIEW_KEY, defaultUiState)
+    : initialKelas
+      ? defaultUiState
+      : readViewState(LEGER_VIEW_KEY, defaultUiState);
+
+  const initialTargetKelas = resolvedInitialUi.selectedKelas || 'ALL';
   const initialLegerUrl =
     initialTargetKelas === 'ALL'
       ? '/api/leger?kelas=ALL'
@@ -44,17 +76,19 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
   const initialLegerCache = getApiCache<LegerResponse>(initialLegerUrl);
   const initialRemidiCache = getApiCache<{items: RemidiItem[]}>(initialRemidiUrl);
 
-  const [subTab, setSubTab] = useState<'leger' | 'remidi'>('leger');
+  const [subTab, setSubTab] = useState<'leger' | 'remidi'>(resolvedInitialUi.subTab);
   const [kelasList, setKelasList] = useState<KelasItem[]>(
     () => initialLegerCache?.accessible_kelas ?? []
   );
   const [selectedKelas, setSelectedKelas] = useState<string>(initialTargetKelas);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(resolvedInitialUi.searchQuery);
   const [leger, setLeger] = useState<LegerResponse | null>(() => initialLegerCache ?? null);
   const [remidiList, setRemidiList] = useState<RemidiItem[]>(
     () => initialRemidiCache?.items ?? []
   );
-  const [filterRemidiMapel, setFilterRemidiMapel] = useState<string>('');
+  const [filterRemidiMapel, setFilterRemidiMapel] = useState<string>(
+    resolvedInitialUi.filterRemidiMapel
+  );
   const [loading, setLoading] = useState(() => !initialLegerCache);
   const [error, setError] = useState('');
 
@@ -68,10 +102,31 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
   const [showShareWahaModal, setShowShareWahaModal] = useState(false);
 
   useEffect(() => {
+    if (isPopRestore && navKey) {
+      const snap = readNavViewState<LegerUiState>(navKey, LEGER_VIEW_KEY, {
+        subTab: 'leger',
+        selectedKelas: initialKelas || 'ALL',
+        searchQuery: '',
+        filterRemidiMapel: '',
+      });
+      setSubTab(snap.subTab);
+      setSelectedKelas(snap.selectedKelas || 'ALL');
+      setSearchQuery(snap.searchQuery || '');
+      setFilterRemidiMapel(snap.filterRemidiMapel || '');
+      return;
+    }
     if (initialKelas) {
       setSelectedKelas(initialKelas);
     }
-  }, [initialKelas]);
+  }, [initialKelas, navKey, isPopRestore]);
+
+  useEffect(() => {
+    writeViewState(
+      LEGER_VIEW_KEY,
+      {subTab, selectedKelas, searchQuery, filterRemidiMapel},
+      navKey
+    );
+  }, [subTab, selectedKelas, searchQuery, filterRemidiMapel, navKey]);
 
   const loadData = useCallback(async (kelasName = 'ALL', force = false) => {
     const isAll = !kelasName || kelasName === 'ALL';
@@ -268,7 +323,9 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
                   <span className="text-teal-700 font-semibold">
                     {user.role === 'admin'
                       ? 'Mode Edit Admin Aktif'
-                      : 'Input Ditutup — Hak Edit Wali Kelas Aktif'}
+                      : !leger.pengaturan.input_dibuka
+                        ? 'Input Ditutup — Hak Edit Wali Kelas Aktif'
+                        : 'Input Dibuka — Hak Edit Wali Kelas Aktif'}
                   </span>
                 ) : !leger.pengaturan.input_dibuka ? (
                   <span className="text-amber-700 font-medium inline-flex items-center gap-1">
@@ -298,7 +355,11 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
           {kelasList.length > 0 && (
             <select
               value={selectedKelas}
-              onChange={(e) => setSelectedKelas(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSelectedKelas(next);
+                onSelectedKelasChange?.(next);
+              }}
               aria-label="Filter Kelas"
               className="flex-1 sm:flex-none min-h-[40px] sm:min-h-[44px] px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-700"
             >
@@ -405,7 +466,7 @@ export function LegerRemidiView({user, pengaturan, initialKelas}: Props) {
                 : 'Tidak ada siswa yang cocok dengan pencarian.'}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" data-scroll-cache-id="leger-table">
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] sm:text-xs font-semibold text-slate-700">

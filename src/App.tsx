@@ -23,6 +23,16 @@ import {TeacherHomeView} from './components/TeacherHomeView';
 import {useToast} from './components/ToastProvider';
 import {apiFetch, clearApiCache, setAuthToken} from './lib/api';
 import {hasPermission} from './lib/permissions';
+import {
+  cancelPendingScrollRestore,
+  clearViewStateCache,
+  createNavKey,
+  getNavScrollSnapshot,
+  getRouteScrollSnapshot,
+  restoreScrollSnapshotAsync,
+  saveScrollSnapshot,
+  setViewCacheScope,
+} from './lib/viewStateCache';
 import type {PengaturanData, SessionUser, SystemStatus} from './types';
 
 const LegerCekView = lazy(() =>
@@ -48,6 +58,7 @@ interface RouteState {
   legerKelas?: string;
   raporSubTab?: 'isian' | 'cetak';
   raporKelas?: string;
+  adminSubTab?: string;
 }
 
 function parseRouteFromLocation(): RouteState {
@@ -84,7 +95,11 @@ function parseRouteFromLocation(): RouteState {
     };
   }
   if (path === '/admin') {
-    return {tab: 'admin', inputTarget: null};
+    return {
+      tab: 'admin',
+      inputTarget: null,
+      adminSubTab: params.get('tab') || undefined,
+    };
   }
   return {tab: 'dasbor', inputTarget: null};
 }
@@ -126,6 +141,13 @@ function buildUrlFromRoute(route: RouteState): string {
     }
     const qs = q.toString();
     return qs ? `/rapor-wali?${qs}` : '/rapor-wali';
+  }
+  if (route.tab === 'admin') {
+    if (route.adminSubTab) {
+      const q = new URLSearchParams({tab: route.adminSubTab});
+      return `/admin?${q.toString()}`;
+    }
+    return '/admin';
   }
   return `/${route.tab}`;
 }
@@ -365,6 +387,21 @@ export default function App() {
   const [pengaturan, setPengaturan] = useState<PengaturanData | null>(null);
 
   const [route, setRoute] = useState<RouteState>(() => parseRouteFromLocation());
+  const [activeNavKey, setActiveNavKey] = useState<string>(() => {
+    const existing =
+      window.history.state && typeof window.history.state.__navKey === 'string'
+        ? window.history.state.__navKey
+        : null;
+    return existing || createNavKey();
+  });
+  const [isPopRestore, setIsPopRestore] = useState(false);
+  const activeNavKeyRef = useRef(activeNavKey);
+  activeNavKeyRef.current = activeNavKey;
+  const activeRouteRef = useRef(route);
+  activeRouteRef.current = route;
+  const activeUserIdRef = useRef<string | null>(null);
+  activeUserIdRef.current = user?.id ?? null;
+
   const hasUnsavedChangesRef = useRef(false);
   const [confirmState, setConfirmState] = useState<{
     message: string;
@@ -372,25 +409,102 @@ export default function App() {
     onConfirm: () => void;
   } | null>(null);
 
+  useEffect(() => {
+    setViewCacheScope(user?.id ?? null);
+  }, [user?.id]);
+
+  useEffect(() => {
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
+    const initialRoute = activeRouteRef.current;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (!window.history.state || typeof window.history.state.__navKey !== 'string') {
+      window.history.replaceState(
+        {...initialRoute, __navKey: activeNavKeyRef.current},
+        '',
+        currentUrl
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    let timer = 0;
+    const persistCurrentScroll = () => {
+      if (!activeUserIdRef.current) return;
+      saveScrollSnapshot(
+        activeNavKeyRef.current,
+        buildUrlFromRoute(activeRouteRef.current)
+      );
+    };
+    const onScroll = () => {
+      if (!activeUserIdRef.current) return;
+      if (timer) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        persistCurrentScroll();
+      }, 90);
+    };
+    document.addEventListener('scroll', onScroll, {passive: true, capture: true});
+    window.addEventListener('pagehide', persistCurrentScroll);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('pagehide', persistCurrentScroll);
+    };
+  }, []);
+
   const handleUnsavedChange = useCallback((dirty: boolean) => {
     hasUnsavedChangesRef.current = dirty;
   }, []);
 
-  const commitNavigate = useCallback((next: RouteState, replace = false) => {
-    const nextUrl = buildUrlFromRoute(next);
-    const currentUrl = `${window.location.pathname}${window.location.search}`;
-    setRoute(next);
-    if (nextUrl !== currentUrl) {
+  const commitNavigate = useCallback(
+    (next: RouteState, replace = false, options?: {restoreRouteScroll?: boolean}) => {
+      const nextUrl = buildUrlFromRoute(next);
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
       if (replace) {
-        window.history.replaceState(next, '', nextUrl);
-      } else {
-        window.history.pushState(next, '', nextUrl);
+        setIsPopRestore(false);
+        setRoute(next);
+        if (nextUrl !== currentUrl) {
+          window.history.replaceState(
+            {...next, __navKey: activeNavKeyRef.current},
+            '',
+            nextUrl
+          );
+        }
+        return;
       }
-    }
-  }, []);
+
+      cancelPendingScrollRestore();
+      if (activeUserIdRef.current) {
+        saveScrollSnapshot(
+          activeNavKeyRef.current,
+          buildUrlFromRoute(activeRouteRef.current)
+        );
+      }
+
+      if (nextUrl !== currentUrl) {
+        const nextNavKey = createNavKey();
+        activeNavKeyRef.current = nextNavKey;
+        setActiveNavKey(nextNavKey);
+        setIsPopRestore(false);
+        setRoute(next);
+        window.history.pushState({...next, __navKey: nextNavKey}, '', nextUrl);
+        if (options?.restoreRouteScroll) {
+          restoreScrollSnapshotAsync(getRouteScrollSnapshot(nextUrl));
+        } else {
+          restoreScrollSnapshotAsync(null);
+        }
+      } else {
+        setIsPopRestore(false);
+        setRoute(next);
+      }
+    },
+    []
+  );
 
   const navigate = useCallback(
-    (next: RouteState, replace = false) => {
+    (next: RouteState, replace = false, options?: {restoreRouteScroll?: boolean}) => {
       const nextUrl = buildUrlFromRoute(next);
       const currentUrl = `${window.location.pathname}${window.location.search}`;
       if (!replace && hasUnsavedChangesRef.current && nextUrl !== currentUrl) {
@@ -401,12 +515,12 @@ export default function App() {
           onConfirm: () => {
             hasUnsavedChangesRef.current = false;
             setConfirmState(null);
-            commitNavigate(next, false);
+            commitNavigate(next, false, options);
           },
         });
         return;
       }
-      commitNavigate(next, replace);
+      commitNavigate(next, replace, options);
     },
     [commitNavigate]
   );
@@ -422,8 +536,21 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onPopState = () => {
-      setRoute(parseRouteFromLocation());
+    const onPopState = (event: PopStateEvent) => {
+      cancelPendingScrollRestore();
+      const nextRoute = parseRouteFromLocation();
+      const stateObj = event.state as ({__navKey?: unknown} | null);
+      const targetNavKey =
+        stateObj && typeof stateObj.__navKey === 'string'
+          ? stateObj.__navKey
+          : createNavKey();
+      activeNavKeyRef.current = targetNavKey;
+      setActiveNavKey(targetNavKey);
+      setIsPopRestore(true);
+      setRoute(nextRoute);
+      const nextUrl = buildUrlFromRoute(nextRoute);
+      const snap = getNavScrollSnapshot(targetNavKey) ?? getRouteScrollSnapshot(nextUrl);
+      restoreScrollSnapshotAsync(snap);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -448,8 +575,7 @@ export default function App() {
       (Boolean(pengaturan?.menu_rapor_aktif) &&
         hasAnyRaporPerm &&
         (Boolean(user.kelas_wali) ||
-          hasPermission(user, pengaturan, 'monitoring.kelengkapan_all') ||
-          user.role === 'panitia'));
+          hasPermission(user, pengaturan, 'monitoring.kelengkapan_all')));
     if (route.tab === 'admin' && !canSeeAdmin) {
       navigate({tab: 'dasbor', inputTarget: null}, true);
     } else if (route.tab === 'leger' && route.legerSubTab === 'kelengkapan' && !canSeeKelengkapan) {
@@ -521,6 +647,8 @@ export default function App() {
     nextPengaturan: PengaturanData
   ) => {
     clearApiCache();
+    clearViewStateCache();
+    setViewCacheScope(loggedUser.id);
     setAuthToken(token);
     setUser(loggedUser);
     setPengaturan(nextPengaturan);
@@ -538,6 +666,8 @@ export default function App() {
       // ignore logout network errors
     }
     clearApiCache();
+    clearViewStateCache();
+    setViewCacheScope(null);
     setAuthToken(null);
     setUser(null);
     writeSessionHint(false);
@@ -608,8 +738,7 @@ export default function App() {
     (Boolean(pengaturan.menu_rapor_aktif) &&
       hasAnyRaporPerm &&
       (Boolean(user.kelas_wali) ||
-        hasPermission(user, pengaturan, 'monitoring.kelengkapan_all') ||
-        user.role === 'panitia'));
+        hasPermission(user, pengaturan, 'monitoring.kelengkapan_all')));
   const navItems: Array<{id: MainNavTab; label: string; mobileLabel: string; icon: typeof LayoutDashboard}> = [
     {id: 'dasbor', label: 'Dasbor', mobileLabel: 'Dasbor', icon: LayoutDashboard},
     {id: 'input', label: 'Input Nilai', mobileLabel: 'Input', icon: ClipboardList},
@@ -685,7 +814,15 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => navigate({tab: item.id, inputTarget: null})}
+                onClick={() =>
+                  navigate(
+                    {tab: item.id, inputTarget: null},
+                    false,
+                    item.id === 'input' && Boolean(selectedInputTarget || route.kanvasTarget)
+                      ? {restoreRouteScroll: true}
+                      : undefined
+                  )
+                }
                 className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer ${
                   active
                     ? 'bg-teal-50 text-teal-900 font-semibold'
@@ -803,7 +940,14 @@ export default function App() {
                 kelas={selectedInputTarget.kelas}
                 mapelId={selectedInputTarget.mapelId}
                 isAdmin={user.role === 'admin'}
-                onBack={() => navigate({tab: 'input', inputTarget: null, kanvasTarget: null})}
+                navKey={activeNavKey}
+                onBack={() =>
+                  navigate(
+                    {tab: 'input', inputTarget: null, kanvasTarget: null},
+                    false,
+                    {restoreRouteScroll: true}
+                  )
+                }
                 onUnsavedChange={handleUnsavedChange}
               />
             ) : route.kanvasTarget ? (
@@ -811,7 +955,14 @@ export default function App() {
                 <KanvasInputView
                   key={`${user.id}-kanvas-${route.kanvasTarget.programKelasId}`}
                   programKelasId={route.kanvasTarget.programKelasId}
-                  onBack={() => navigate({tab: 'input', inputTarget: null, kanvasTarget: null})}
+                  navKey={activeNavKey}
+                  onBack={() =>
+                    navigate(
+                      {tab: 'input', inputTarget: null, kanvasTarget: null},
+                      false,
+                      {restoreRouteScroll: true}
+                    )
+                  }
                   onUnsavedChange={handleUnsavedChange}
                 />
               </Suspense>
@@ -820,6 +971,7 @@ export default function App() {
                 key={user.id}
                 user={user}
                 pengaturan={pengaturan}
+                navKey={activeNavKey}
                 onSelectAssignment={(kelas, mapelId) =>
                   navigate({tab: 'input', inputTarget: {kelas, mapelId}, kanvasTarget: null})
                 }
@@ -845,6 +997,8 @@ export default function App() {
                 activeSubTab={legerSubTab}
                 canSeeKelengkapan={canSeeKelengkapan}
                 initialKelas={legerInitialKelas}
+                navKey={activeNavKey}
+                isPopRestore={isPopRestore}
                 onChangeSubTab={(sub) =>
                   navigate({
                     tab: 'leger',
@@ -852,6 +1006,17 @@ export default function App() {
                     legerKelas: sub === 'leger' ? legerInitialKelas : undefined,
                     inputTarget: null,
                   })
+                }
+                onSelectedKelasChange={(kelas) =>
+                  commitNavigate(
+                    {
+                      tab: 'leger',
+                      legerSubTab: 'leger',
+                      legerKelas: kelas && kelas !== 'ALL' ? kelas : undefined,
+                      inputTarget: null,
+                    },
+                    true
+                  )
                 }
                 onOpenLegerKelas={(kelas) =>
                   navigate({tab: 'leger', legerSubTab: 'leger', legerKelas: kelas, inputTarget: null})
@@ -868,13 +1033,26 @@ export default function App() {
                 pengaturan={pengaturan}
                 initialKelas={raporInitialKelas}
                 initialPageMode={raporSubTab}
-                onPageModeChange={(mode) =>
+                navKey={activeNavKey}
+                isPopRestore={isPopRestore}
+                onPageModeChange={(mode, currentKelas) =>
                   commitNavigate({
                     tab: 'rapor_wali',
                     raporSubTab: mode,
-                    raporKelas: raporInitialKelas,
+                    raporKelas: currentKelas || raporInitialKelas,
                     inputTarget: null,
                   })
+                }
+                onSelectedKelasChange={(kelas) =>
+                  commitNavigate(
+                    {
+                      tab: 'rapor_wali',
+                      raporSubTab: raporSubTab,
+                      raporKelas: kelas || undefined,
+                      inputTarget: null,
+                    },
+                    true
+                  )
                 }
                 onUnsavedChange={handleUnsavedChange}
               />
@@ -888,6 +1066,16 @@ export default function App() {
                 pengaturan={pengaturan}
                 currentUserId={user.id}
                 readOnly={user.role !== 'admin'}
+                navKey={activeNavKey}
+                isPopRestore={isPopRestore}
+                initialTab={route.adminSubTab}
+                onTabChange={(nextSubTab) =>
+                  navigate({
+                    tab: 'admin',
+                    adminSubTab: nextSubTab,
+                    inputTarget: null,
+                  })
+                }
                 onPengaturanChanged={(next) => setPengaturan(next)}
               />
             </Suspense>
@@ -908,7 +1096,15 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => navigate({tab: item.id, inputTarget: null})}
+                onClick={() =>
+                  navigate(
+                    {tab: item.id, inputTarget: null},
+                    false,
+                    item.id === 'input' && Boolean(selectedInputTarget || route.kanvasTarget)
+                      ? {restoreRouteScroll: true}
+                      : undefined
+                  )
+                }
                 className={`h-full px-0.5 flex flex-col items-center justify-center gap-0.5 text-[10px] leading-tight font-medium transition-colors cursor-pointer ${
                   active ? 'text-teal-700 font-semibold' : 'text-slate-500'
                 }`}

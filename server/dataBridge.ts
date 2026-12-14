@@ -2891,10 +2891,10 @@ export async function dbListActivityLogs(params?: {
   }
   const searchClean = (params?.search || '').trim();
   if (searchClean) {
-    const safe = searchClean.replace(/[,%()]/g, ' ').trim();
+    const safe = searchClean.replace(/[*,%()\\]/g, ' ').replace(/\s+/g, ' ').trim();
     if (safe) {
       q = q.or(
-        `pelaku_nama.ilike.%${safe}%,siswa_nama.ilike.%${safe}%,mapel_nama.ilike.%${safe}%,ringkasan.ilike.%${safe}%`
+        `pelaku_nama.ilike.%${safe}%,siswa_nama.ilike.%${safe}%,mapel_nama.ilike.%${safe}%,kelas.ilike.%${safe}%,aksi.ilike.%${safe}%,ringkasan.ilike.%${safe}%`
       );
     }
   }

@@ -3,12 +3,15 @@ import {useEffect, useMemo, useState} from 'react';
 import {apiFetchCached, getApiCache} from '../lib/api';
 import {getExamShortCode} from '../lib/examLabel';
 import {hasPermission} from '../lib/permissions';
+import {readNavViewState, writeViewState} from '../lib/viewStateCache';
 import type {CompletenessResponse, PengaturanData, SessionUser} from '../types';
 import {WaliWahaModal, type WaliWahaModalMode} from './WaliWahaModal';
 
 interface Props {
   user: SessionUser;
   pengaturan?: PengaturanData;
+  navKey?: string;
+  isPopRestore?: boolean;
   onOpenLegerKelas: (kelas: string) => void;
 }
 
@@ -19,16 +22,30 @@ function resolveInitialKelas(res: CompletenessResponse | undefined, kelasWali: s
     : res.kelas_list[0].nama;
 }
 
-export function CompletenessView({user, pengaturan, onOpenLegerKelas}: Props) {
+export function CompletenessView({user, pengaturan, navKey, isPopRestore, onOpenLegerKelas}: Props) {
   const [data, setData] = useState<CompletenessResponse | null>(
     () => getApiCache<CompletenessResponse>('/api/kelengkapan') ?? null
   );
-  const [selectedKelas, setSelectedKelas] = useState<string>(() =>
-    resolveInitialKelas(getApiCache<CompletenessResponse>('/api/kelengkapan'), user.kelas_wali)
-  );
+  const [selectedKelas, setSelectedKelas] = useState<string>(() => {
+    const saved = readNavViewState(navKey, 'completeness', {selectedKelas: ''}).selectedKelas;
+    return saved || resolveInitialKelas(getApiCache<CompletenessResponse>('/api/kelengkapan'), user.kelas_wali);
+  });
   const [loading, setLoading] = useState(() => !getApiCache('/api/kelengkapan'));
   const [error, setError] = useState('');
   const [wahaModalMode, setWahaModalMode] = useState<WaliWahaModalMode | null>(null);
+
+  useEffect(() => {
+    if (isPopRestore && navKey) {
+      const saved = readNavViewState(navKey, 'completeness', {selectedKelas: ''}).selectedKelas;
+      if (saved) setSelectedKelas(saved);
+    }
+  }, [isPopRestore, navKey]);
+
+  useEffect(() => {
+    if (selectedKelas) {
+      writeViewState('completeness', {selectedKelas}, navKey);
+    }
+  }, [selectedKelas, navKey]);
 
   useEffect(() => {
     let active = true;
@@ -166,7 +183,7 @@ export function CompletenessView({user, pengaturan, onOpenLegerKelas}: Props) {
               <span className="hidden sm:inline">Ketuk kelas untuk membuka leger</span>
             </span>
           </div>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto" data-scroll-cache-id="completeness-matrix">
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] sm:text-xs font-semibold text-slate-700">

@@ -2432,6 +2432,16 @@ export function createApiApp(): express.Express {
       nomor_wa: nomorWa,
       pin_hash: hashPin(pin),
     });
+    void dbAppendActivityLog({
+      kategori: 'pengaturan',
+      aksi: 'buat_akun',
+      pelaku_id: req.user!.id,
+      pelaku_nama: req.user!.nama,
+      pelaku_role: req.user!.role,
+      kelas: kelasWali || '',
+      ringkasan: `Menambahkan akun ${profile.nama} (${profile.role})`,
+      detail: {target_profile_id: profile.id, role: profile.role, kelas_wali: profile.kelas_wali},
+    });
     res.json({profile});
   });
 
@@ -2500,6 +2510,33 @@ export function createApiApp(): express.Express {
         },
       });
     }
+    const nonOverrideChanges: string[] = [];
+    if (updates.role !== undefined) nonOverrideChanges.push(`peran → ${String(updates.role)}`);
+    if (typeof updates.aktif === 'boolean') {
+      nonOverrideChanges.push(updates.aktif ? 'diaktifkan' : 'dinonaktifkan');
+    }
+    if (updates.pin_hash !== undefined) nonOverrideChanges.push('reset PIN');
+    if (updates.unlock === true || updates.terkunci === false) {
+      if (req.body?.unlock === true) nonOverrideChanges.push('buka kunci login');
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, 'kelas_wali')) {
+      nonOverrideChanges.push(`wali kelas → ${updates.kelas_wali || 'tidak ada'}`);
+    }
+    if (nonOverrideChanges.length > 0) {
+      void dbAppendActivityLog({
+        kategori: 'pengaturan',
+        aksi: 'ubah_akun',
+        pelaku_id: req.user!.id,
+        pelaku_nama: req.user!.nama,
+        pelaku_role: req.user!.role,
+        ringkasan: `Memperbarui akun ${profile.nama}: ${nonOverrideChanges.join(', ')}`,
+        detail: {
+          target_profile_id: profile.id,
+          target_nama: profile.nama,
+          changes: nonOverrideChanges,
+        },
+      });
+    }
     res.json({profile});
   });
 
@@ -2528,6 +2565,15 @@ export function createApiApp(): express.Express {
     }
 
     const result = await dbDeleteProfile(targetId);
+    void dbAppendActivityLog({
+      kategori: 'pengaturan',
+      aksi: 'hapus_akun',
+      pelaku_id: req.user!.id,
+      pelaku_nama: req.user!.nama,
+      pelaku_role: req.user!.role,
+      ringkasan: `Menghapus/mengarsipkan akun ${target.nama} (${target.role})`,
+      detail: {target_profile_id: targetId, target_nama: target.nama, role: target.role},
+    });
     res.json(result);
   });
 
@@ -2639,13 +2685,28 @@ export function createApiApp(): express.Express {
   app.get('/api/admin/siswa-identitas', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.user!;
     const pengaturan = await dbGetPengaturan();
-    if (!isAdminOrPanitia(user) && !hasPermission(user, pengaturan, 'rapor.edit_identitas')) {
+    const hasMonitoringAll =
+      user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
+    const canViewAllIdentitas = isAdminOrPanitia(user) || hasMonitoringAll;
+    if (!canViewAllIdentitas && !hasPermission(user, pengaturan, 'rapor.edit_identitas')) {
       res.status(403).json({error: 'Anda tidak memiliki izin melihat daftar identitas siswa.'});
       return;
     }
     const filterKelas = typeof req.query.kelas === 'string' ? req.query.kelas.trim() : undefined;
+    let effectiveKelas = filterKelas || undefined;
+    if (!canViewAllIdentitas) {
+      if (!user.kelas_wali) {
+        res.status(403).json({error: 'Anda hanya dapat melihat identitas siswa kelas perwalian Anda.'});
+        return;
+      }
+      if (filterKelas && filterKelas !== user.kelas_wali) {
+        res.status(403).json({error: 'Anda tidak memiliki akses melihat identitas siswa kelas ini.'});
+        return;
+      }
+      effectiveKelas = user.kelas_wali;
+    }
     const includeInactive = req.query.include_inactive === 'true';
-    const result = await dbListSiswaIdentitas(filterKelas || undefined, !includeInactive);
+    const result = await dbListSiswaIdentitas(effectiveKelas, !includeInactive);
     res.json({
       siswa: result.rows,
       migration_required: result.migration_required,
@@ -2857,6 +2918,15 @@ export function createApiApp(): express.Express {
     const payloads = Array.from(upsertMap.values());
     if (payloads.length > 0) {
       await dbBatchUpsertSiswaIdentitas(payloads);
+      void dbAppendActivityLog({
+        kategori: 'identitas',
+        aksi: 'impor_identitas',
+        pelaku_id: req.user!.id,
+        pelaku_nama: req.user!.nama,
+        pelaku_role: req.user!.role,
+        ringkasan: `Impor identitas siswa massal (${created} baru, ${updated} diperbarui)`,
+        detail: {created, updated, matched_by_nisn: matchedByNisn, matched_by_name: matchedByName},
+      });
     }
 
     res.json({
@@ -4624,7 +4694,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const isClassBroadAccess = hasMonitoringAll || user.role === 'panitia';
+    const isClassBroadAccess = hasMonitoringAll;
     if (!isClassBroadAccess && !user.kelas_wali) {
       res.status(403).json({error: 'Menu Rapor tersedia untuk Wali Kelas atau akun berizin lintas kelas.'});
       return;
@@ -4758,7 +4828,7 @@ export function createApiApp(): express.Express {
     const hasMonitoringAll =
       user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
     const isWaliOfClass = user.kelas_wali === kelas;
-    if (!hasMonitoringAll && !isWaliOfClass && user.role !== 'panitia') {
+    if (!hasMonitoringAll && !isWaliOfClass) {
       res.status(403).json({error: 'Anda tidak memiliki akses mengubah status rapor kelas ini.'});
       return;
     }
@@ -4819,7 +4889,6 @@ export function createApiApp(): express.Express {
 
     const isClassBroadAccess =
       user.role === 'admin' ||
-      user.role === 'panitia' ||
       hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
     if (!isClassBroadAccess && !user.kelas_wali) {
       res.status(403).json({error: 'Hanya Wali Kelas, Panitia, atau Admin yang memiliki akses cetak rapor.'});
@@ -5093,6 +5162,26 @@ export function createApiApp(): express.Express {
       ekskul: rawEkskul,
       catatan: catatanPayload,
     });
+
+    const bagianTersimpan: string[] = [];
+    if (rawProfil) bagianTersimpan.push('profil lulusan');
+    if (programPayload) bagianTersimpan.push('program unggulan');
+    if (rawEkskul) bagianTersimpan.push('ekskul');
+    if (catatanPayload) bagianTersimpan.push('absensi/catatan wali');
+    if (bagianTersimpan.length > 0) {
+      void dbAppendActivityLog({
+        kategori: 'rapor_status',
+        aksi: 'simpan_rapor_siswa',
+        pelaku_id: user.id,
+        pelaku_nama: user.nama,
+        pelaku_role: user.role,
+        kelas: siswa.kelas,
+        siswa_id: siswa.id,
+        siswa_nama: siswa.nama,
+        ringkasan: `Memperbarui data rapor (${bagianTersimpan.join(', ')})`,
+        detail: {sections: bagianTersimpan},
+      });
+    }
 
     res.json({siswa_id: siswa.id, ...saved});
   });
@@ -5526,6 +5615,19 @@ export function createApiApp(): express.Express {
       mapelId,
       rows: validRows,
       userId: user.id,
+    });
+
+    void dbAppendActivityLog({
+      kategori: 'rapor_status',
+      aksi: 'simpan_capaian_mapel',
+      pelaku_id: user.id,
+      pelaku_nama: user.nama,
+      pelaku_role: user.role,
+      kelas,
+      mapel_id: mapel.id,
+      mapel_nama: mapel.nama,
+      ringkasan: `Menyimpan capaian kompetensi ${mapel.nama} untuk ${saved.length} siswa (Kelas ${kelas})`,
+      detail: {saved_count: saved.length},
     });
 
     res.json({saved: saved.length, rows: saved});

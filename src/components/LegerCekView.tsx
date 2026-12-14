@@ -11,7 +11,10 @@ interface Props {
   activeSubTab: LegerCekSubTab;
   canSeeKelengkapan: boolean;
   initialKelas?: string;
+  navKey?: string;
+  isPopRestore?: boolean;
   onChangeSubTab: (subTab: LegerCekSubTab) => void;
+  onSelectedKelasChange?: (kelas: string) => void;
   onOpenLegerKelas: (kelas: string) => void;
 }
 
@@ -21,7 +24,10 @@ export function LegerCekView({
   activeSubTab,
   canSeeKelengkapan,
   initialKelas,
+  navKey,
+  isPopRestore,
   onChangeSubTab,
+  onSelectedKelasChange,
   onOpenLegerKelas,
 }: Props) {
   const effectiveSubTab: LegerCekSubTab = canSeeKelengkapan ? activeSubTab : 'leger';
@@ -61,10 +67,19 @@ export function LegerCekView({
         <CompletenessView
           user={user}
           pengaturan={pengaturan}
+          navKey={navKey}
+          isPopRestore={isPopRestore}
           onOpenLegerKelas={onOpenLegerKelas}
         />
       ) : (
-        <LegerRemidiView user={user} pengaturan={pengaturan} initialKelas={initialKelas} />
+        <LegerRemidiView
+          user={user}
+          pengaturan={pengaturan}
+          initialKelas={initialKelas}
+          navKey={navKey}
+          isPopRestore={isPopRestore}
+          onSelectedKelasChange={onSelectedKelasChange}
+        />
       )}
     </div>
   );

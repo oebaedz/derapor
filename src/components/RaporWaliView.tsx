@@ -30,6 +30,7 @@ import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {formatTanggalIndo, toDateInputValue} from '../lib/dateFormat';
 import {hasPermission} from '../lib/permissions';
+import {readNavViewState, readViewState, writeViewState} from '../lib/viewStateCache';
 import type {
   PengaturanData,
   RaporCatatanItem,
@@ -56,7 +57,10 @@ interface Props {
   pengaturan?: PengaturanData;
   initialKelas?: string;
   initialPageMode?: 'isian' | 'cetak';
-  onPageModeChange?: (mode: 'isian' | 'cetak') => void;
+  navKey?: string;
+  isPopRestore?: boolean;
+  onPageModeChange?: (mode: 'isian' | 'cetak', currentKelas?: string) => void;
+  onSelectedKelasChange?: (kelas: string) => void;
   onUnsavedChange?: (dirty: boolean) => void;
 }
 
@@ -243,16 +247,45 @@ function buildBatchMap(
   return result;
 }
 
+interface RaporUiState {
+  selectedKelas: string;
+  subTab: RaporSubTab;
+  selectedSiswaId: string;
+  docMode: RaporDocMode;
+  previewZoom: 'fit' | '75' | '100';
+  showHealthDetail: boolean;
+  printSections: RaporPrintSections;
+}
+
+const RAPOR_VIEW_KEY = 'rapor_wali';
+
 export function RaporWaliView({
   user,
   pengaturan: pengaturanProp,
   initialKelas,
   initialPageMode = 'isian',
+  navKey,
+  isPopRestore,
   onPageModeChange,
+  onSelectedKelasChange,
   onUnsavedChange,
 }: Props) {
   const toast = useToast();
-  const defaultKelas = initialKelas || user.kelas_wali || '';
+  const fallbackUiState: RaporUiState = {
+    selectedKelas: initialKelas || user.kelas_wali || '',
+    subTab: 'profil',
+    selectedSiswaId: '',
+    docMode: 'rapor',
+    previewZoom: '100',
+    showHealthDetail: false,
+    printSections: {cover: true, identitas: true, rapor: true},
+  };
+  const resolvedUi = isPopRestore
+    ? readNavViewState(navKey, RAPOR_VIEW_KEY, fallbackUiState)
+    : initialKelas
+      ? fallbackUiState
+      : readViewState(RAPOR_VIEW_KEY, fallbackUiState);
+  const defaultKelas = resolvedUi.selectedKelas || initialKelas || user.kelas_wali || '';
 
   const buildUrl = (kelas: string) =>
     `/api/rapor/kelas-data${kelas ? `?kelas=${encodeURIComponent(kelas)}` : ''}`;
@@ -267,8 +300,8 @@ export function RaporWaliView({
   const [error, setError] = useState('');
 
   const [pageMode, setPageMode] = useState<RaporPageMode>(initialPageMode);
-  const [subTab, setSubTab] = useState<RaporSubTab>('profil');
-  const [selectedSiswaId, setSelectedSiswaId] = useState<string>('');
+  const [subTab, setSubTab] = useState<RaporSubTab>(resolvedUi.subTab);
+  const [selectedSiswaId, setSelectedSiswaId] = useState<string>(resolvedUi.selectedSiswaId);
   const [draft, setDraft] = useState<StudentDraft>(() => buildStudentDraft('', null));
   const [dirty, setDirty] = useState(false);
   const [savingStudent, setSavingStudent] = useState(false);
@@ -280,10 +313,10 @@ export function RaporWaliView({
   const [cetakError, setCetakError] = useState('');
   const [printPreviewStudentIds, setPrintPreviewStudentIds] = useState<string[] | null>(null);
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
-  const [docMode, setDocMode] = useState<RaporDocMode>('rapor');
-  const [previewZoom, setPreviewZoom] = useState<'fit' | '75' | '100'>('100');
+  const [docMode, setDocMode] = useState<RaporDocMode>(resolvedUi.docMode);
+  const [previewZoom, setPreviewZoom] = useState<'fit' | '75' | '100'>(resolvedUi.previewZoom);
   const [updatingStatus, setUpdatingStatus] = useState(false);
-  const [showHealthDetail, setShowHealthDetail] = useState(false);
+  const [showHealthDetail, setShowHealthDetail] = useState(resolvedUi.showHealthDetail);
   const [identitasModalSiswa, setIdentitasModalSiswa] = useState<SiswaIdentitas | null>(null);
   const [identitasForm, setIdentitasForm] = useState({
     nis: '',
@@ -304,11 +337,9 @@ export function RaporWaliView({
     pekerjaan_ibu: '',
   });
   const [savingIdentitas, setSavingIdentitas] = useState(false);
-  const [printSections, setPrintSections] = useState<RaporPrintSections>({
-    cover: true,
-    identitas: true,
-    rapor: true,
-  });
+  const [printSections, setPrintSections] = useState<RaporPrintSections>(
+    resolvedUi.printSections
+  );
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
@@ -336,6 +367,52 @@ export function RaporWaliView({
     const nextMode = !canCetakRapor && initialPageMode === 'cetak' ? 'isian' : initialPageMode;
     setPageMode(nextMode);
   }, [initialPageMode, canCetakRapor]);
+
+  useEffect(() => {
+    if (isPopRestore && navKey) {
+      const snap = readNavViewState<RaporUiState>(navKey, RAPOR_VIEW_KEY, {
+        selectedKelas: initialKelas || user.kelas_wali || '',
+        subTab: 'profil',
+        selectedSiswaId: '',
+        docMode: 'rapor',
+        previewZoom: '100',
+        showHealthDetail: false,
+        printSections: {cover: true, identitas: true, rapor: true},
+      });
+      if (snap.selectedKelas) setSelectedKelas(snap.selectedKelas);
+      setSubTab(snap.subTab);
+      if (snap.selectedSiswaId) setSelectedSiswaId(snap.selectedSiswaId);
+      setDocMode(snap.docMode);
+      setPreviewZoom(snap.previewZoom);
+      setShowHealthDetail(snap.showHealthDetail);
+      setPrintSections(snap.printSections);
+    }
+  }, [isPopRestore, navKey, initialKelas, user.kelas_wali]);
+
+  useEffect(() => {
+    writeViewState<RaporUiState>(
+      RAPOR_VIEW_KEY,
+      {
+        selectedKelas,
+        subTab,
+        selectedSiswaId,
+        docMode,
+        previewZoom,
+        showHealthDetail,
+        printSections,
+      },
+      navKey
+    );
+  }, [
+    selectedKelas,
+    subTab,
+    selectedSiswaId,
+    docMode,
+    previewZoom,
+    showHealthDetail,
+    printSections,
+    navKey,
+  ]);
 
   useEffect(() => {
     setPrintPreviewStudentIds(null);
@@ -937,13 +1014,13 @@ export function RaporWaliView({
           setConfirmState(null);
           resetUnsavedDrafts();
           setPageMode(nextMode);
-          onPageModeChange?.(nextMode);
+          onPageModeChange?.(nextMode, activeKelasName || selectedKelas);
         },
       });
       return;
     }
     setPageMode(nextMode);
-    onPageModeChange?.(nextMode);
+    onPageModeChange?.(nextMode, activeKelasName || selectedKelas);
   };
 
   const handleSwitchSubTab = (nextTab: RaporSubTab) => {
@@ -976,7 +1053,7 @@ export function RaporWaliView({
           setConfirmState(null);
           resetUnsavedDrafts();
           setPageMode('isian');
-          onPageModeChange?.('isian');
+          onPageModeChange?.('isian', activeKelasName || selectedKelas);
           setSelectedSiswaId(siswaId);
           setSubTab('profil');
         },
@@ -984,7 +1061,7 @@ export function RaporWaliView({
       return;
     }
     setPageMode('isian');
-    onPageModeChange?.('isian');
+    onPageModeChange?.('isian', activeKelasName || selectedKelas);
     setSelectedSiswaId(siswaId);
     setSubTab('profil');
   };
@@ -1001,11 +1078,13 @@ export function RaporWaliView({
           setConfirmState(null);
           setDirty(false);
           setSelectedKelas(nextKelas);
+          onSelectedKelasChange?.(nextKelas);
         },
       });
       return;
     }
     setSelectedKelas(nextKelas);
+    onSelectedKelasChange?.(nextKelas);
   };
 
   const handleSaveBatch = async () => {

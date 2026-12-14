@@ -12,11 +12,13 @@ import {
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {convertNilaiToPredikat, normalizeKonversiConfig} from '../lib/programKonversi';
+import {readNavViewState, writeViewState} from '../lib/viewStateCache';
 import type {KanvasSheetResponse} from '../types';
 import {useToast} from './ToastProvider';
 
 interface Props {
   programKelasId: string;
+  navKey?: string;
   onBack: () => void;
   onUnsavedChange?: (dirty: boolean) => void;
 }
@@ -30,8 +32,9 @@ interface DraftRow {
 
 const DEFAULT_PREDIKAT_LIST = ['Sangat Baik', 'Baik', 'Cukup'];
 
-export function KanvasInputView({programKelasId, onBack, onUnsavedChange}: Props) {
+export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange}: Props) {
   const toast = useToast();
+  const viewKey = `kanvas_input:${programKelasId}`;
   const url = `/api/kanvas/sheet?programKelasId=${encodeURIComponent(programKelasId)}`;
 
   const [data, setData] = useState<KanvasSheetResponse | null>(
@@ -39,7 +42,13 @@ export function KanvasInputView({programKelasId, onBack, onUnsavedChange}: Props
   );
   const [loading, setLoading] = useState(() => !getApiCache<KanvasSheetResponse>(url));
   const [error, setError] = useState('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(
+    () => readNavViewState(navKey, viewKey, {search: ''}).search
+  );
+
+  useEffect(() => {
+    writeViewState(viewKey, {search}, navKey);
+  }, [viewKey, search, navKey]);
   const [drafts, setDrafts] = useState<Record<string, DraftRow>>({});
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);

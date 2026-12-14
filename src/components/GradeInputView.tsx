@@ -3,6 +3,7 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache, setApiCache} from '../lib/api';
 import {getMapelDeadlineStatus} from '../lib/deadline';
 import {getExamShortCode} from '../lib/examLabel';
+import {readNavViewState, writeViewState} from '../lib/viewStateCache';
 import type {GradeRow, MapelItem, PengaturanData} from '../types';
 import {CapaianKompetensiPanel} from './CapaianKompetensiPanel';
 import {ConfirmDialog} from './ConfirmDialog';
@@ -12,6 +13,7 @@ interface Props {
   kelas: string;
   mapelId: string;
   isAdmin?: boolean;
+  navKey?: string;
   onBack: () => void;
   onUnsavedChange?: (dirty: boolean) => void;
 }
@@ -32,7 +34,17 @@ function computeClientNilaiAkhir(
   return null;
 }
 
-export function GradeInputView({kelas, mapelId, isAdmin = false, onBack, onUnsavedChange}: Props) {
+export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack, onUnsavedChange}: Props) {
+  const viewKey = `grade_input:${kelas}:${mapelId}`;
+  const initialUiState = readNavViewState<{
+    search: string;
+    filterMode: 'semua' | 'kosong' | 'remidi';
+    activeTab: GradeTabMode;
+  }>(navKey, viewKey, {
+    search: '',
+    filterMode: 'semua',
+    activeTab: 'nilai',
+  });
   const toast = useToast();
   const [mapel, setMapel] = useState<MapelItem | null>(null);
   const [pengaturan, setPengaturan] = useState<PengaturanData | null>(null);
@@ -45,11 +57,15 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, onBack, onUnsav
   const [cellErrors, setCellErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [search, setSearch] = useState('');
-  const [filterMode, setFilterMode] = useState<'semua' | 'kosong' | 'remidi'>('semua');
+  const [search, setSearch] = useState(initialUiState.search);
+  const [filterMode, setFilterMode] = useState<'semua' | 'kosong' | 'remidi'>(initialUiState.filterMode);
   const [savingBack, setSavingBack] = useState(false);
-  const [activeTab, setActiveTab] = useState<GradeTabMode>('nilai');
+  const [activeTab, setActiveTab] = useState<GradeTabMode>(initialUiState.activeTab);
   const [capaianDirty, setCapaianDirty] = useState(false);
+
+  useEffect(() => {
+    writeViewState(viewKey, {search, filterMode, activeTab}, navKey);
+  }, [viewKey, search, filterMode, activeTab, navKey]);
   const [capaianSummary, setCapaianSummary] = useState<{
     tpCount: number;
     filledCount: number;

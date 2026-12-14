@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {type FormEvent, useCallback, useEffect, useRef, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
+import {readViewState, writeViewState} from '../lib/viewStateCache';
 import type {
   KelasItem,
   PengaturanData,
@@ -56,8 +57,16 @@ export function AdminWahaPanel({
 }: Props) {
   const allowBroadcast = canBroadcast ?? !readOnly;
   const toast = useToast();
-  const [tipe, setTipe] = useState<WahaTargetType>('pengingat');
-  const [broadcastFilter, setBroadcastFilter] = useState('semua_guru');
+  const savedWahaUi = readViewState<{tipe: WahaTargetType; broadcastFilter: string}>(
+    'admin_waha',
+    {tipe: 'pengingat', broadcastFilter: 'semua_guru'}
+  );
+  const [tipe, setTipe] = useState<WahaTargetType>(savedWahaUi.tipe);
+  const [broadcastFilter, setBroadcastFilter] = useState(savedWahaUi.broadcastFilter);
+
+  useEffect(() => {
+    writeViewState('admin_waha', {tipe, broadcastFilter});
+  }, [tipe, broadcastFilter]);
   const [manualMessage, setManualMessage] = useState(() =>
     buildDefaultBroadcastTemplate(pengaturan)
   );
@@ -679,8 +688,10 @@ export function AdminWahaPanel({
           >
             <Send className="w-4 h-4" />
             <span>
-              {readOnly
-                ? 'Hanya Baca (Panitia)'
+              {!allowBroadcast
+                ? readOnly
+                  ? 'Hanya Baca (Panitia)'
+                  : 'Tidak Ada Izin Kirim'
                 : sending
                   ? 'Mengirim...'
                   : `Kirim Sekarang (${selectedRecipients.length})`}
@@ -708,7 +719,7 @@ export function AdminWahaPanel({
                   <label className="flex items-start gap-2.5 cursor-pointer min-w-0">
                     <input
                       type="checkbox"
-                      disabled={!rec.nomor_wa}
+                      disabled={!allowBroadcast || !rec.nomor_wa}
                       checked={rec.selected}
                       onChange={() => toggleRecipient(idx)}
                       className="mt-1 w-4 h-4 accent-teal-700 shrink-0"
@@ -730,10 +741,11 @@ export function AdminWahaPanel({
 
                 <textarea
                   rows={3}
+                  disabled={!allowBroadcast}
                   value={rec.pesan}
                   onChange={(e) => updateRecipientMessage(idx, e.target.value)}
                   aria-label={`Pratinjau pesan untuk ${rec.penerima_nama}`}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white p-2.5 text-[11px] sm:text-xs text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-700"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white p-2.5 text-[11px] sm:text-xs text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-700 disabled:opacity-75"
                 />
               </div>
             ))}
