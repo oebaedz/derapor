@@ -1327,10 +1327,11 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const [siswa, mapel, pengaturan] = await Promise.all([
+    const [siswa, mapel, pengaturan, userMappings] = await Promise.all([
       dbFindSiswaById(siswaId),
       dbGetMapelById(mapelId),
       dbGetPengaturan(),
+      user.role === 'admin' ? Promise.resolve([]) : dbListGuruMapel(user.id),
     ]);
 
     if (!siswa || !mapel) {
@@ -1338,9 +1339,22 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    if (hasSas && !hasPermission(user, pengaturan, 'nilai.edit_asas')) {
-      res.status(403).json({error: 'Anda tidak memiliki izin mengubah nilai ASAS.'});
-      return;
+    const hasAssign = userMappings.some((m) => m.kelas === siswa.kelas && m.mapel_id === mapelId);
+    const hasMonitoringAll =
+      user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
+    const isWaliOfClass = Boolean(user.kelas_wali && user.kelas_wali === siswa.kelas);
+
+    if (hasSas) {
+      if (!hasPermission(user, pengaturan, 'nilai.edit_asas')) {
+        res.status(403).json({error: 'Anda tidak memiliki izin mengubah nilai ASAS.'});
+        return;
+      }
+      if (!hasMonitoringAll && !hasAssign && !isWaliOfClass) {
+        res.status(403).json({
+          error: 'Anda tidak memiliki akses mengubah nilai ASAS pada kelas & mata pelajaran ini.',
+        });
+        return;
+      }
     }
 
     if ((hasRt || hasRph) && mapel.hanya_sas) {
@@ -1349,8 +1363,6 @@ export function createApiApp(): express.Express {
     }
 
     if (hasRt || hasRph) {
-      const mappings = user.role === 'admin' ? [] : await dbListGuruMapel(user.id);
-      const hasAssign = mappings.some((m) => m.kelas === siswa.kelas && m.mapel_id === mapelId);
       const rtRphAccess = evaluateRtRphEditAccess({
         user,
         pengaturan,
@@ -2133,7 +2145,17 @@ export function createApiApp(): express.Express {
   });
 
   // Dynamic Kelas CRUD
-  app.get('/api/admin/kelas', requireAuth, requireAdminRead, async (_req: AuthedRequest, res) => {
+  app.get('/api/admin/kelas', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const pengaturan = await dbGetPengaturan();
+    if (
+      !isAdminOrPanitia(user) &&
+      !hasPermission(user, pengaturan, 'admin.kelola_deadline') &&
+      !hasPermission(user, pengaturan, 'wa.admin_broadcast')
+    ) {
+      res.status(403).json({error: 'Anda tidak memiliki izin melihat daftar kelas.'});
+      return;
+    }
     const kelas = await dbListKelas(false);
     res.json({kelas});
   });
@@ -2308,9 +2330,9 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const updated: MapelItem[] = [];
+    const payloads: Array<{id: string; tanggal_ujian: string; deadline_rt_rph: string}> = [];
     for (const item of items) {
-      const id = String(item?.id || '').trim();
+      const id = String(item?.id || item?.mapel_id || '').trim();
       if (!id) continue;
       const rawTanggal = String(item?.tanggal_ujian ?? '').trim();
       const rawDeadline = String(item?.deadline_rt_rph ?? '').trim();
@@ -2324,12 +2346,36 @@ export function createApiApp(): express.Express {
         res.status(400).json({error: `Format deadline RT/RPH tidak valid: "${rawDeadline}".`});
         return;
       }
-      const saved = await dbUpdateMapel(id, {
+      payloads.push({
+        id,
         tanggal_ujian: normTanggal,
         deadline_rt_rph: normDeadline,
       });
+    }
+
+    if (payloads.length === 0) {
+      res.status(400).json({error: 'Daftar jadwal tidak memiliki ID mata pelajaran yang valid.'});
+      return;
+    }
+
+    const updated: MapelItem[] = [];
+    for (const entry of payloads) {
+      const saved = await dbUpdateMapel(entry.id, {
+        tanggal_ujian: entry.tanggal_ujian,
+        deadline_rt_rph: entry.deadline_rt_rph,
+      });
       updated.push(saved);
     }
+
+    void dbAppendActivityLog({
+      kategori: 'pengaturan',
+      aksi: 'ubah_jadwal_deadline',
+      pelaku_id: user.id,
+      pelaku_nama: user.nama,
+      pelaku_role: user.role,
+      ringkasan: `Memperbarui jadwal ujian & deadline RT/RPH untuk ${updated.length} mata pelajaran`,
+      detail: {saved_count: updated.length},
+    });
 
     res.json({mapel: updated, saved: updated.length});
   });
@@ -2425,7 +2471,8 @@ export function createApiApp(): express.Express {
       updates.gagal_login = 0;
     }
 
-    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'akses_override')) {
+    const hasOverrideChange = Object.prototype.hasOwnProperty.call(req.body || {}, 'akses_override');
+    if (hasOverrideChange) {
       if (req.body.akses_override !== null && typeof req.body.akses_override !== 'object') {
         res.status(400).json({error: 'Format override hak akses akun tidak valid.'});
         return;
@@ -2434,6 +2481,25 @@ export function createApiApp(): express.Express {
     }
 
     const profile = await dbUpdateProfile(req.params.id, updates);
+    if (hasOverrideChange) {
+      const overrideKeys = Object.keys((updates.akses_override as Record<string, boolean>) || {});
+      void dbAppendActivityLog({
+        kategori: 'pengaturan',
+        aksi: 'ubah_override_akses',
+        pelaku_id: req.user!.id,
+        pelaku_nama: req.user!.nama,
+        pelaku_role: req.user!.role,
+        ringkasan:
+          overrideKeys.length > 0
+            ? `Mengatur ${overrideKeys.length} pengecualian hak akses untuk akun ${profile.nama}`
+            : `Mereset pengecualian hak akses akun ${profile.nama} ke bawaan peran`,
+        detail: {
+          target_profile_id: profile.id,
+          target_nama: profile.nama,
+          akses_override: updates.akses_override,
+        },
+      });
+    }
     res.json({profile});
   });
 
@@ -5123,10 +5189,11 @@ export function createApiApp(): express.Express {
       dbGetPengaturan(),
       dbListGuruMapel(user.id),
     ]);
+    const hasMonitoringAll = hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
     const hasAssignment = userMappings.some((m) => m.kelas === kelas && m.mapel_id === mapelId);
-    const isWaliOfClass = user.role !== 'panitia' && user.kelas_wali === kelas;
+    const isWaliOfClass = Boolean(user.kelas_wali && user.kelas_wali === kelas);
 
-    if (user.role !== 'panitia' && !hasAssignment && !isWaliOfClass) {
+    if (!hasMonitoringAll && !isAdminOrPanitia(user) && !hasAssignment && !isWaliOfClass) {
       return {
         canView: false,
         canEdit: false,
@@ -5151,10 +5218,14 @@ export function createApiApp(): express.Express {
       };
     }
 
-    if (hasAssignment) {
+    const canEditOwn = hasPermission(user, pengaturan, 'nilai.edit_own');
+    const canEditWaliAll = hasPermission(user, pengaturan, 'nilai.edit_wali_all');
+    const canBypassDeadline = hasPermission(user, pengaturan, 'nilai.bypass_deadline');
+
+    if (hasAssignment && canEditOwn && (pengaturan.input_dibuka || canBypassDeadline)) {
       return {canView: true, canEdit: true};
     }
-    if (!pengaturan.input_dibuka && isWaliOfClass) {
+    if (isWaliOfClass && canEditWaliAll) {
       return {canView: true, canEdit: true};
     }
 
@@ -5163,10 +5234,10 @@ export function createApiApp(): express.Express {
       canEdit: false,
       reason:
         user.role === 'panitia'
-          ? 'Peran Panitia bersifat hanya-baca untuk mapel yang tidak Anda ampu.'
-          : pengaturan.input_dibuka
-            ? 'Hanya Guru Pengampu mapel ini (atau Admin) yang dapat mengubah TP dan Capaian saat input nilai dibuka.'
-            : 'Hanya Guru Pengampu mapel ini, Wali Kelas yang bersangkutan, atau Admin yang dapat mengubah TP dan Capaian.',
+          ? 'Akun Panitia bersifat hanya-baca untuk mapel yang tidak Anda ampu atau tidak diizinkan.'
+          : !pengaturan.input_dibuka
+            ? 'Input nilai sedang ditutup. Hanya Wali Kelas berwenang atau akun dengan izin bypass yang dapat mengubah TP dan Capaian.'
+            : 'Anda tidak memiliki izin mengubah TP dan Capaian pada kelas dan mata pelajaran ini.',
     };
   }
 

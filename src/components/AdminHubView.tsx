@@ -30,7 +30,15 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import {useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent} from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {formatTanggalIndo, toDateInputValue} from '../lib/dateFormat';
 import {
@@ -179,7 +187,12 @@ export function AdminHubView({
   const [roleAccessDraft, setRoleAccessDraft] = useState<RoleAccessMatrix>(() =>
     normalizeRoleAccessMatrix(pengaturan.akses_peran)
   );
-  const [savingRoleAccess, setSavingRoleAccess] = useState(false);
+  const [savingRoleAccessCount, setSavingRoleAccessCount] = useState(0);
+  const savingRoleAccess = savingRoleAccessCount > 0;
+  const roleAccessLatestRef = useRef<RoleAccessMatrix>(roleAccessDraft);
+  const lastConfirmedRoleAccessRef = useRef<RoleAccessMatrix>(roleAccessDraft);
+  const roleAccessSaveSeqRef = useRef(0);
+  const roleAccessQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // Per-Account Permission Override modal state
   const [overrideModalProfile, setOverrideModalProfile] = useState<ProfilePublic | null>(null);
@@ -319,7 +332,10 @@ export function AdminHubView({
     setTanggalRapor(pengaturan.tanggal_rapor || '26 Desember 2026');
     setNamaKepsek(pengaturan.nama_kepsek || 'SUCI MULYANA, S.Pd., M.M.');
     setNipKepsek(pengaturan.nip_kepsek || '');
-    setRoleAccessDraft(normalizeRoleAccessMatrix(pengaturan.akses_peran));
+    const syncedRoleAccess = normalizeRoleAccessMatrix(pengaturan.akses_peran);
+    lastConfirmedRoleAccessRef.current = syncedRoleAccess;
+    roleAccessLatestRef.current = syncedRoleAccess;
+    setRoleAccessDraft(syncedRoleAccess);
   }, [pengaturan]);
 
   useEffect(() => {
@@ -386,31 +402,44 @@ export function AdminHubView({
       try {
         if (!isBroadViewer) {
           const [kRes, mRes] = await Promise.all([
-            apiFetchCached<{kelas: KelasItem[]}>('/api/admin/kelas', {
-              force,
-              onRevalidated: (fresh) => setKelasList(fresh.kelas),
-            }),
-            apiFetchCached<{
-              mapel: MapelItem[];
-              migration_required?: boolean;
-              deadline_migration_required?: boolean;
-              kelompok_migration_required?: boolean;
-            }>('/api/admin/mapel', {
-              force,
-              onRevalidated: (fresh) => {
-                setMapelList(fresh.mapel);
-                setMapelMigrationRequired(Boolean(fresh.migration_required));
-                setDeadlineMigrationRequired(Boolean(fresh.deadline_migration_required));
-                setKelompokMigrationRequired(Boolean(fresh.kelompok_migration_required));
-              },
-            }),
+            canManageDeadlines || canBroadcastWa
+              ? apiFetchCached<{kelas: KelasItem[]}>('/api/admin/kelas', {
+                  force,
+                  onRevalidated: (fresh) => setKelasList(fresh.kelas),
+                })
+              : Promise.resolve<{kelas: KelasItem[]} | null>(null),
+            canManageDeadlines
+              ? apiFetchCached<{
+                  mapel: MapelItem[];
+                  migration_required?: boolean;
+                  deadline_migration_required?: boolean;
+                  kelompok_migration_required?: boolean;
+                }>('/api/admin/mapel', {
+                  force,
+                  onRevalidated: (fresh) => {
+                    setMapelList(fresh.mapel);
+                    setMapelMigrationRequired(Boolean(fresh.migration_required));
+                    setDeadlineMigrationRequired(Boolean(fresh.deadline_migration_required));
+                    setKelompokMigrationRequired(Boolean(fresh.kelompok_migration_required));
+                  },
+                })
+              : Promise.resolve<{
+                  mapel: MapelItem[];
+                  migration_required?: boolean;
+                  deadline_migration_required?: boolean;
+                  kelompok_migration_required?: boolean;
+                } | null>(null),
           ]);
-          setKelasList(kRes.kelas);
-          setMapelList(mRes.mapel);
-          setMapelMigrationRequired(Boolean(mRes.migration_required));
-          setDeadlineMigrationRequired(Boolean(mRes.deadline_migration_required));
-          setKelompokMigrationRequired(Boolean(mRes.kelompok_migration_required));
-          syncDeadlineDraftsFromMapel(mRes.mapel);
+          if (kRes) {
+            setKelasList(kRes.kelas);
+          }
+          if (mRes) {
+            setMapelList(mRes.mapel);
+            setMapelMigrationRequired(Boolean(mRes.migration_required));
+            setDeadlineMigrationRequired(Boolean(mRes.deadline_migration_required));
+            setKelompokMigrationRequired(Boolean(mRes.kelompok_migration_required));
+            syncDeadlineDraftsFromMapel(mRes.mapel);
+          }
           return;
         }
 
@@ -492,7 +521,7 @@ export function AdminHubView({
         toast.error(err instanceof Error ? err.message : 'Gagal memuat data admin.');
       }
     },
-    [toast, isBroadViewer, syncDeadlineDraftsFromMapel]
+    [toast, isBroadViewer, canManageDeadlines, canBroadcastWa, syncDeadlineDraftsFromMapel]
   );
 
   useEffect(() => {
@@ -1222,7 +1251,7 @@ export function AdminHubView({
 
   // Deadline Scheduler & Role Access handlers
   const handleSaveAllDeadlines = async () => {
-    if (!canManageDeadlines) return;
+    if (!canManageDeadlines || activeMapelList.length === 0) return;
     setSavingDeadlines(true);
     try {
       const items = activeMapelList.map((m) => {
@@ -1231,20 +1260,22 @@ export function AdminHubView({
           deadline_rt_rph: normalizeDeadlineInput(m.deadline_rt_rph),
         };
         return {
-          mapel_id: m.id,
-          tanggal_ujian: normalizeDateInput(draft.tanggal_ujian) || null,
-          deadline_rt_rph: m.hanya_sas
-            ? null
-            : normalizeDeadlineInput(draft.deadline_rt_rph) || null,
+          id: m.id,
+          tanggal_ujian: normalizeDateInput(draft.tanggal_ujian),
+          deadline_rt_rph: m.hanya_sas ? '' : normalizeDeadlineInput(draft.deadline_rt_rph),
         };
       });
-      const res = await apiFetch<{mapel: MapelItem[]}>('/api/admin/mapel-deadlines', {
+      const res = await apiFetch<{mapel: MapelItem[]; saved?: number}>('/api/admin/mapel-deadlines', {
         method: 'PUT',
         body: JSON.stringify({items}),
       });
-      setMapelList(res.mapel);
-      syncDeadlineDraftsFromMapel(res.mapel);
-      toast.success('Jadwal ujian & batas waktu RT/RPH seluruh mapel berhasil disimpan.');
+      const updatedById = new Map((res.mapel || []).map((item) => [item.id, item]));
+      const mergedList = mapelList.map((item) => updatedById.get(item.id) || item);
+      setMapelList(mergedList);
+      syncDeadlineDraftsFromMapel(mergedList);
+      toast.success(
+        `Jadwal ujian & batas waktu RT/RPH (${res.saved ?? res.mapel.length} mapel) berhasil disimpan.`
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal menyimpan jadwal & deadline mapel.');
     } finally {
@@ -1300,52 +1331,68 @@ export function AdminHubView({
     [pengaturan.akses_peran]
   );
 
-  const hasRoleAccessChanges = useMemo(() => {
-    for (const g of ACCESS_GROUPS) {
-      for (const pGroup of PERMISSION_GROUPS) {
-        for (const item of pGroup.items) {
-          if (Boolean(roleAccessDraft[g.key]?.[item.key]) !== Boolean(savedRoleAccess[g.key]?.[item.key])) {
-            return true;
+  const commitRoleAccessMatrix = (nextMatrix: RoleAccessMatrix, successMessage?: string) => {
+    if (readOnly) return;
+    roleAccessLatestRef.current = nextMatrix;
+    setRoleAccessDraft(nextMatrix);
+    const seq = ++roleAccessSaveSeqRef.current;
+    setSavingRoleAccessCount((c) => c + 1);
+
+    roleAccessQueueRef.current = roleAccessQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          const res = await apiFetch<{pengaturan: PengaturanData}>('/api/admin/pengaturan', {
+            method: 'PATCH',
+            body: JSON.stringify({akses_peran: nextMatrix}),
+          });
+          const confirmed = normalizeRoleAccessMatrix(res.pengaturan.akses_peran);
+          lastConfirmedRoleAccessRef.current = confirmed;
+          if (seq === roleAccessSaveSeqRef.current) {
+            onPengaturanChanged(res.pengaturan);
+            roleAccessLatestRef.current = confirmed;
+            setRoleAccessDraft(confirmed);
+            if (successMessage) {
+              toast.success(successMessage);
+            }
           }
+        } catch (err) {
+          if (seq === roleAccessSaveSeqRef.current) {
+            const reverted = lastConfirmedRoleAccessRef.current;
+            roleAccessLatestRef.current = reverted;
+            setRoleAccessDraft(reverted);
+            toast.error(err instanceof Error ? err.message : 'Gagal menyimpan perubahan hak akses.');
+          }
+        } finally {
+          setSavingRoleAccessCount((c) => Math.max(0, c - 1));
         }
-      }
-    }
-    return false;
-  }, [roleAccessDraft, savedRoleAccess]);
+      });
+  };
 
   const handleToggleRolePerm = (groupKey: AccessGroupKey, permKey: PermissionKey) => {
     if (readOnly) return;
-    setRoleAccessDraft((prev) => ({
-      ...prev,
+    const base = roleAccessLatestRef.current;
+    const nextAllowed = !base[groupKey]?.[permKey];
+    const nextMatrix: RoleAccessMatrix = {
+      ...base,
       [groupKey]: {
-        ...prev[groupKey],
-        [permKey]: !prev[groupKey]?.[permKey],
+        ...base[groupKey],
+        [permKey]: nextAllowed,
       },
-    }));
+    };
+    const groupLabel = ACCESS_GROUPS.find((g) => g.key === groupKey)?.shortLabel || groupKey;
+    commitRoleAccessMatrix(
+      nextMatrix,
+      `Hak akses ${groupLabel} ${nextAllowed ? 'diaktifkan' : 'dinonaktifkan'}.`
+    );
   };
 
   const handleResetRoleAccessDefault = () => {
-    if (readOnly) return;
-    setRoleAccessDraft(normalizeRoleAccessMatrix(DEFAULT_ROLE_ACCESS));
-    toast.info('Matriks dikembalikan ke pengaturan bawaan. Klik Simpan untuk menerapkan.');
-  };
-
-  const handleSaveRoleAccess = async () => {
     if (readOnly || savingRoleAccess) return;
-    setSavingRoleAccess(true);
-    try {
-      const res = await apiFetch<{pengaturan: PengaturanData}>('/api/admin/pengaturan', {
-        method: 'PATCH',
-        body: JSON.stringify({akses_peran: roleAccessDraft}),
-      });
-      onPengaturanChanged(res.pengaturan);
-      setRoleAccessDraft(normalizeRoleAccessMatrix(res.pengaturan.akses_peran));
-      toast.success('Matriks Peran & Akses berhasil disimpan.');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal menyimpan matriks peran & akses.');
-    } finally {
-      setSavingRoleAccess(false);
-    }
+    commitRoleAccessMatrix(
+      normalizeRoleAccessMatrix(DEFAULT_ROLE_ACCESS),
+      'Matriks hak akses dikembalikan ke pengaturan bawaan.'
+    );
   };
 
   const openOverrideModal = (p: ProfilePublic) => {
@@ -1917,22 +1964,33 @@ export function AdminHubView({
 
               {!readOnly && (
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <span
+                    className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border text-xs font-medium ${
+                      savingRoleAccess
+                        ? 'border-amber-200 bg-amber-50 text-amber-800'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    }`}
+                  >
+                    {savingRoleAccess ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Menyimpan...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Tersimpan Otomatis</span>
+                      </>
+                    )}
+                  </span>
                   <button
                     type="button"
+                    disabled={savingRoleAccess}
                     onClick={handleResetRoleAccessDefault}
-                    className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Reset Bawaan</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingRoleAccess || !hasRoleAccessChanges}
-                    onClick={() => void handleSaveRoleAccess()}
-                    className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{savingRoleAccess ? 'Menyimpan...' : 'Simpan Matriks Akses'}</span>
                   </button>
                 </div>
               )}
