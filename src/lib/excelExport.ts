@@ -1,5 +1,19 @@
 import {getExamShortCode} from './examLabel';
+import {getNilaiAkhirStatus} from './scoreStatus';
 import type {LegerResponse, RemidiItem} from '../types';
+
+function computeColWidths(rows: Array<Array<string | number>>, minWidth = 6, maxWidth = 42) {
+  const widths: number[] = [];
+  for (const row of rows) {
+    row.forEach((cell, colIdx) => {
+      const len = String(cell ?? '').length;
+      if (!widths[colIdx] || len + 2 > widths[colIdx]) {
+        widths[colIdx] = len + 2;
+      }
+    });
+  }
+  return widths.map((w) => ({wch: Math.min(maxWidth, Math.max(minWidth, w))}));
+}
 
 export async function exportLegerToExcel(leger: LegerResponse, remidiItems: RemidiItem[]) {
   const XLSX = await import('xlsx');
@@ -23,7 +37,9 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
     });
     return [idx + 1, st.kelas, st.nama, ...mapelVals, `${st.terisi_mapel}/${st.total_mapel}`];
   });
-  const wsLeger = XLSX.utils.aoa_to_sheet([legerHeaders, ...legerRows]);
+  const legerAoa = [legerHeaders, ...legerRows];
+  const wsLeger = XLSX.utils.aoa_to_sheet(legerAoa);
+  wsLeger['!cols'] = computeColWidths(legerAoa);
   const legerSheetName = isAllClasses ? 'Leger Semua Kelas' : `Leger ${leger.kelas}`.slice(0, 31);
   XLSX.utils.book_append_sheet(wb, wsLeger, legerSheetName);
 
@@ -46,7 +62,15 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
     for (const m of leger.mapel_list) {
       const c = st.nilai_by_mapel[m.id];
       if (c?.hidden) continue;
-      const ket = !c || c.nilai_akhir === null ? 'Belum Lengkap' : c.remidi ? 'Remidi' : 'Tuntas';
+      const status = getNilaiAkhirStatus(c?.nilai_akhir, m.kkm);
+      const ket =
+        status === 'empty'
+          ? 'Belum Lengkap'
+          : status === 'dekat_kkm'
+            ? 'Dekat KKM (1-3 poin)'
+            : status === 'remidi'
+              ? 'Remidi'
+              : 'Tuntas';
       detailRows.push([
         rowCounter++,
         st.kelas,
@@ -61,22 +85,82 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
       ]);
     }
   }
-  const wsDetail = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
+  const detailAoa = [detailHeaders, ...detailRows];
+  const wsDetail = XLSX.utils.aoa_to_sheet(detailAoa);
+  wsDetail['!cols'] = computeColWidths(detailAoa);
   XLSX.utils.book_append_sheet(wb, wsDetail, 'Rincian Nilai');
 
-  // Sheet 3: Daftar Remidi
-  const remidiHeaders = ['No', 'Kelas', 'Nama Siswa', 'Mata Pelajaran', 'Nilai Akhir', 'KKM'];
+  // Sheet 3: Daftar Remidi (per siswa x mapel)
+  const remidiHeaders = [
+    'No',
+    'Kelas',
+    'Nama Siswa',
+    'Mata Pelajaran',
+    'Nilai Akhir',
+    'KKM',
+    'Status',
+  ];
   const classRemidi = isAllClasses ? remidiItems : remidiItems.filter((r) => r.kelas === leger.kelas);
-  const remidiRows = classRemidi.map((r, i) => [
-    i + 1,
-    r.kelas,
-    r.siswa_nama,
-    r.mapel_nama,
-    r.nilai_akhir,
-    r.kkm,
-  ]);
-  const wsRemidi = XLSX.utils.aoa_to_sheet([remidiHeaders, ...remidiRows]);
+  const remidiRows = classRemidi.map((r, i) => {
+    const status = getNilaiAkhirStatus(r.nilai_akhir, r.kkm);
+    const diff = r.kkm - r.nilai_akhir;
+    return [
+      i + 1,
+      r.kelas,
+      r.siswa_nama,
+      r.mapel_nama,
+      r.nilai_akhir,
+      r.kkm,
+      status === 'dekat_kkm' ? `Dekat KKM (-${diff})` : `Remidi (-${diff})`,
+    ];
+  });
+  const remidiAoa = [remidiHeaders, ...remidiRows];
+  const wsRemidi = XLSX.utils.aoa_to_sheet(remidiAoa);
+  wsRemidi['!cols'] = computeColWidths(remidiAoa);
   XLSX.utils.book_append_sheet(wb, wsRemidi, 'Daftar Remidi');
+
+  // Sheet 4: Daftar Siswa Remidi (per siswa dengan kolom daftar mapel + KKM)
+  const siswaRemidiHeaders = [
+    'No',
+    'Kelas',
+    'Nama Siswa',
+    'Jml Remidi',
+    ...leger.mapel_list.map((m) => `${m.nama} (KKM ${m.kkm})`),
+    'Daftar Mapel Remidi',
+  ];
+  const siswaRemidiRows: Array<Array<string | number>> = [];
+  let siswaRemidiNo = 1;
+  for (const st of leger.students) {
+    const remidiSummary: string[] = [];
+    const mapelCols: Array<string | number> = [];
+    let remidiCount = 0;
+
+    for (const m of leger.mapel_list) {
+      const c = st.nilai_by_mapel[m.id];
+      if (!c || c.hidden || c.nilai_akhir === null || c.nilai_akhir >= m.kkm) {
+        mapelCols.push('');
+      } else {
+        remidiCount++;
+        mapelCols.push(c.nilai_akhir);
+        remidiSummary.push(`${m.nama} (${c.nilai_akhir} / KKM ${m.kkm})`);
+      }
+    }
+
+    if (remidiCount > 0) {
+      siswaRemidiRows.push([
+        siswaRemidiNo++,
+        st.kelas,
+        st.nama,
+        remidiCount,
+        ...mapelCols,
+        remidiSummary.join(', '),
+      ]);
+    }
+  }
+  const siswaRemidiAoa = [siswaRemidiHeaders, ...siswaRemidiRows];
+  const wsSiswaRemidi = XLSX.utils.aoa_to_sheet(siswaRemidiAoa);
+  wsSiswaRemidi['!cols'] = computeColWidths(siswaRemidiAoa, 8, 56);
+  XLSX.utils.book_append_sheet(wb, wsSiswaRemidi, 'Daftar Siswa Remidi');
 
   const filename = isAllClasses
     ? 'Leger_Nilai_Semua_Kelas.xlsx'

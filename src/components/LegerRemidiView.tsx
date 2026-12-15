@@ -4,6 +4,7 @@ import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {getExamShortCode} from '../lib/examLabel';
 import {exportLegerToExcel} from '../lib/excelExport';
 import {hasPermission} from '../lib/permissions';
+import {getNilaiAkhirStatus} from '../lib/scoreStatus';
 import {readNavViewState, readViewState, writeViewState} from '../lib/viewStateCache';
 import type {
   KelasItem,
@@ -430,10 +431,14 @@ export function LegerRemidiView({
         </div>
 
         {subTab === 'leger' && (
-          <div className="flex items-center gap-3.5 text-[11px] sm:text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] sm:text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded bg-blue-100 border border-blue-300 inline-block" />
+              1–3 poin di bawah KKM
+            </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded bg-red-100 border border-red-300 inline-block" />
-              Di bawah KKM (Remidi)
+              Remidi (&gt; 3 poin di bawah KKM)
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded bg-amber-100 border border-amber-300 inline-block" />
@@ -514,8 +519,11 @@ export function LegerRemidiView({
                             </td>
                           );
                         }
-                        const isEmpty = !cell || cell.nilai_akhir === null;
-                        const isCellRemidi = Boolean(cell && cell.remidi);
+                        const scoreStatus = getNilaiAkhirStatus(cell?.nilai_akhir, m.kkm);
+                        const isEmpty = scoreStatus === 'empty';
+                        const isNearKkm = scoreStatus === 'dekat_kkm';
+                        const isFarRemidi = scoreStatus === 'remidi';
+                        const isCellBelowKkm = isNearKkm || isFarRemidi;
 
                         return (
                           <td key={m.id} className="p-1 text-center">
@@ -525,16 +533,20 @@ export function LegerRemidiView({
                                 cell && openCellModal(st.siswa_id, st.nama, st.kelas, m, cell)
                               }
                               className={`w-full min-h-[36px] sm:min-h-[40px] px-1.5 rounded-lg font-mono text-xs sm:text-sm font-semibold tabular-nums transition-colors cursor-pointer ${
-                                isCellRemidi
-                                  ? 'bg-red-50 text-red-800 border border-red-200 hover:bg-red-100'
-                                  : isEmpty
-                                    ? 'bg-amber-50/70 text-slate-400 border border-amber-200/70 hover:bg-amber-100/70'
-                                    : 'text-slate-900 hover:bg-slate-100'
+                                isNearKkm
+                                  ? 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
+                                  : isFarRemidi
+                                    ? 'bg-red-50 text-red-800 border border-red-200 hover:bg-red-100'
+                                    : isEmpty
+                                      ? 'bg-amber-50/70 text-slate-400 border border-amber-200/70 hover:bg-amber-100/70'
+                                      : 'text-slate-900 hover:bg-slate-100'
                               }`}
-                              title={`${st.nama} (${st.kelas}) — ${m.nama}`}
+                              title={`${st.nama} (${st.kelas}) — ${m.nama}${
+                                isNearKkm ? ` (Selisih ${m.kkm - (cell?.nilai_akhir ?? 0)} poin dari KKM)` : ''
+                              }`}
                             >
-                              {isEmpty ? '—' : cell.nilai_akhir}
-                              {isCellRemidi ? '*' : ''}
+                              {isEmpty ? '—' : cell?.nilai_akhir}
+                              {isCellBelowKkm ? '*' : ''}
                             </button>
                           </td>
                         );
@@ -575,46 +587,58 @@ export function LegerRemidiView({
           ) : (
             <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
               <div className="divide-y divide-slate-100">
-                {filteredRemidi.map((item, i) => (
-                  <div
-                    key={`${item.siswa_id}|${item.mapel_id}`}
-                    className="p-3.5 sm:p-4 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-xs sm:text-sm text-slate-900 flex flex-wrap items-center gap-1.5">
-                        <span className="truncate">
-                          {i + 1}. {item.siswa_nama}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-700">
-                          {item.kelas}
-                        </span>
+                {filteredRemidi.map((item, i) => {
+                  const isNearKkm = getNilaiAkhirStatus(item.nilai_akhir, item.kkm) === 'dekat_kkm';
+                  const diff = item.kkm - item.nilai_akhir;
+                  return (
+                    <div
+                      key={`${item.siswa_id}|${item.mapel_id}`}
+                      className="p-3.5 sm:p-4 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs sm:text-sm text-slate-900 flex flex-wrap items-center gap-1.5">
+                          <span className="truncate">
+                            {i + 1}. {item.siswa_nama}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-700">
+                            {item.kelas}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] sm:text-xs text-slate-500">
+                          <span>{item.mapel_nama}</span>
+                          <span className="mx-1.5" aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">KKM {item.kkm}</span>
+                          {!item.hanya_sas && (
+                            <>
+                              <span className="mx-1.5" aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">
+                                {examCode} {item.sas ?? '—'} / RT {item.rt ?? '—'} / RPH {item.rph ?? '—'}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-[11px] sm:text-xs text-slate-500">
-                        <span>{item.mapel_nama}</span>
-                        <span className="mx-1.5" aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">KKM {item.kkm}</span>
-                        {!item.hanya_sas && (
-                          <>
-                            <span className="mx-1.5" aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">
-                              {examCode} {item.sas ?? '—'} / RT {item.rt ?? '—'} / RPH {item.rph ?? '—'}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
 
-                    <div className="text-right shrink-0">
-                      <div className="font-mono text-base sm:text-lg font-bold text-red-700 tabular-nums">
-                        {item.nilai_akhir}
-                      </div>
-                      <div className="text-[10px] sm:text-[11px] font-semibold text-red-700 inline-flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3" />
-                        Remidi
+                      <div className="text-right shrink-0">
+                        <div
+                          className={`font-mono text-base sm:text-lg font-bold tabular-nums ${
+                            isNearKkm ? 'text-blue-700' : 'text-red-700'
+                          }`}
+                        >
+                          {item.nilai_akhir}
+                        </div>
+                        <div
+                          className={`text-[10px] sm:text-[11px] font-semibold inline-flex items-center gap-1 ${
+                            isNearKkm ? 'text-blue-700' : 'text-red-700'
+                          }`}
+                        >
+                          <AlertTriangle className="w-3 h-3" />
+                          {isNearKkm ? `Dekat KKM (-${diff})` : `Remidi (-${diff})`}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -711,14 +735,36 @@ export function LegerRemidiView({
 
               <div className="flex items-center justify-between p-3 rounded-xl bg-slate-100 border border-slate-200 text-xs sm:text-sm">
                 <span className="text-slate-600 font-medium">Nilai Akhir</span>
-                <div className="flex items-center gap-2 font-mono tabular-nums">
-                  <span className="text-base sm:text-lg font-bold text-slate-900">
-                    {selectedCell.cell.nilai_akhir ?? '—'}
-                  </span>
-                  {selectedCell.cell.remidi && (
-                    <span className="font-sans text-xs font-semibold text-red-700">· Remidi</span>
-                  )}
-                </div>
+                {(() => {
+                  const modalStatus = getNilaiAkhirStatus(
+                    selectedCell.cell.nilai_akhir,
+                    selectedCell.mapel.kkm
+                  );
+                  const isModalNear = modalStatus === 'dekat_kkm';
+                  const isModalRemidi = modalStatus === 'remidi';
+                  return (
+                    <div className="flex items-center gap-2 font-mono tabular-nums">
+                      <span
+                        className={`text-base sm:text-lg font-bold ${
+                          isModalNear
+                            ? 'text-blue-700'
+                            : isModalRemidi
+                              ? 'text-red-700'
+                              : 'text-slate-900'
+                        }`}
+                      >
+                        {selectedCell.cell.nilai_akhir ?? '—'}
+                      </span>
+                      {isModalNear ? (
+                        <span className="font-sans text-xs font-semibold text-blue-700">
+                          · Dekat KKM (-{selectedCell.mapel.kkm - (selectedCell.cell.nilai_akhir ?? 0)})
+                        </span>
+                      ) : isModalRemidi ? (
+                        <span className="font-sans text-xs font-semibold text-red-700">· Remidi</span>
+                      ) : null}
+                    </div>
+                  );
+                })()}
               </div>
 
               {cellSaveError && (

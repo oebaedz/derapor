@@ -3,6 +3,7 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache, setApiCache} from '../lib/api';
 import {getMapelDeadlineStatus} from '../lib/deadline';
 import {getExamShortCode} from '../lib/examLabel';
+import {getNilaiAkhirStatus} from '../lib/scoreStatus';
 import {readNavViewState, writeViewState} from '../lib/viewStateCache';
 import type {GradeRow, MapelItem, PengaturanData} from '../types';
 import {CapaianKompetensiPanel} from './CapaianKompetensiPanel';
@@ -727,14 +728,23 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                 mapel && dSas.valid && dRt.valid && dRph.valid
                   ? computeClientNilaiAkhir(dSas.value, dRt.value, dRph.value, mapel.hanya_sas)
                   : row.nilai_akhir;
-              const isRowRemidi = Boolean(
-                mapel && previewFinal !== null && previewFinal < mapel.kkm
-              );
+              const previewStatus = mapel
+                ? getNilaiAkhirStatus(previewFinal, mapel.kkm)
+                : 'empty';
+              const isRowNearKkm = previewStatus === 'dekat_kkm';
+              const isRowFarRemidi = previewStatus === 'remidi';
+              const isRowRemidi = isRowNearKkm || isRowFarRemidi;
 
               return (
                 <div
                   key={row.siswa_id}
-                  className={`p-3 space-y-2.5 ${isRowRemidi ? 'bg-red-50/40' : 'bg-white'}`}
+                  className={`p-3 space-y-2.5 ${
+                    isRowNearKkm
+                      ? 'bg-blue-50/45'
+                      : isRowFarRemidi
+                        ? 'bg-red-50/40'
+                        : 'bg-white'
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-2.5">
                     <div className="min-w-0">
@@ -748,10 +758,18 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
                         <span>{examCode}: {row.sas !== null ? row.sas : '—'}</span>
-                        {isRowRemidi && (
+                        {isRowRemidi && mapel && previewFinal !== null && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-sans font-semibold text-red-700">Remidi</span>
+                            <span
+                              className={`font-sans font-semibold ${
+                                isRowNearKkm ? 'text-blue-700' : 'text-red-700'
+                              }`}
+                            >
+                              {isRowNearKkm
+                                ? `Dekat KKM (-${mapel.kkm - previewFinal})`
+                                : 'Remidi'}
+                            </span>
                           </>
                         )}
                       </div>
@@ -761,11 +779,13 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       <div className="text-[10px] text-slate-500">Akhir</div>
                       <div
                         className={`font-mono text-base font-bold tabular-nums ${
-                          isRowRemidi
-                            ? 'text-red-700'
-                            : previewFinal !== null
-                              ? 'text-slate-900'
-                              : 'text-slate-300'
+                          isRowNearKkm
+                            ? 'text-blue-700'
+                            : isRowFarRemidi
+                              ? 'text-red-700'
+                              : previewFinal !== null
+                                ? 'text-slate-900'
+                                : 'text-slate-300'
                         }`}
                       >
                         {previewFinal !== null ? previewFinal : '—'}
@@ -918,14 +938,22 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                     mapel && dSas.valid && dRt.valid && dRph.valid
                       ? computeClientNilaiAkhir(dSas.value, dRt.value, dRph.value, mapel.hanya_sas)
                       : row.nilai_akhir;
-                  const isRowRemidi = Boolean(
-                    mapel && previewFinal !== null && previewFinal < mapel.kkm
-                  );
+                  const previewStatus = mapel
+                    ? getNilaiAkhirStatus(previewFinal, mapel.kkm)
+                    : 'empty';
+                  const isRowNearKkm = previewStatus === 'dekat_kkm';
+                  const isRowFarRemidi = previewStatus === 'remidi';
 
                   return (
                     <tr
                       key={row.siswa_id}
-                      className={`hover:bg-slate-50/80 ${isRowRemidi ? 'bg-red-50/35' : ''}`}
+                      className={`hover:bg-slate-50/80 ${
+                        isRowNearKkm
+                          ? 'bg-blue-50/40'
+                          : isRowFarRemidi
+                            ? 'bg-red-50/35'
+                            : ''
+                      }`}
                     >
                       <td className="py-2.5 px-4 font-mono text-xs text-slate-500 tabular-nums">
                         {idx + 1}
@@ -1006,18 +1034,24 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       <td className="py-2.5 px-4 text-center">
                         <span
                           className={`font-mono text-base font-bold tabular-nums ${
-                            isRowRemidi
-                              ? 'text-red-700'
-                              : previewFinal !== null
-                                ? 'text-slate-900'
-                                : 'text-slate-300'
+                            isRowNearKkm
+                              ? 'text-blue-700'
+                              : isRowFarRemidi
+                                ? 'text-red-700'
+                                : previewFinal !== null
+                                  ? 'text-slate-900'
+                                  : 'text-slate-300'
                           }`}
                         >
                           {previewFinal !== null ? previewFinal : '—'}
                         </span>
                       </td>
                       <td className="py-2.5 px-4 text-xs">
-                        {isRowRemidi ? (
+                        {isRowNearKkm && mapel && previewFinal !== null ? (
+                          <span className="font-semibold text-blue-700">
+                            Dekat KKM (-{mapel.kkm - previewFinal})
+                          </span>
+                        ) : isRowFarRemidi ? (
                           <span className="font-semibold text-red-700">Remidi</span>
                         ) : previewFinal !== null ? (
                           <span className="font-medium text-emerald-700">Tuntas</span>

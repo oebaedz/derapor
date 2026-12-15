@@ -1,4 +1,5 @@
 import {getExamShortCode} from './examLabel';
+import {isNearKkmScore} from './scoreStatus';
 import type {CompletenessCell, PengaturanData, RemidiItem} from '../types';
 
 function drawRoundRect(
@@ -580,7 +581,7 @@ export function generateRemidiRekapPng({
       ctx.fillText(String(item.kkm), colKkm, textY);
 
       ctx.textAlign = 'right';
-      ctx.fillStyle = '#b91c1c';
+      ctx.fillStyle = isNearKkmScore(item.nilai_akhir, item.kkm) ? '#1d4ed8' : '#b91c1c';
       ctx.font = `700 14px ${fontMono}`;
       ctx.fillText(String(item.nilai_akhir), colNilai, textY);
       ctx.textAlign = 'left';
