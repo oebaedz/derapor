@@ -45,7 +45,9 @@ import {
   normalizeDeadlineInput,
 } from '../src/lib/deadline.js';
 import {
+  computeEffectiveNilaiAkhir,
   computeNilaiAkhir,
+  computeNilaiBundle,
   isInputLengkap,
   isRemidi,
   normalizeName,
@@ -97,6 +99,7 @@ import {
   dbListMappingsWithNames,
   dbListMentorKanvas,
   dbListNilai,
+  dbListNilaiWithMeta,
   dbListOtherKelasWithTp,
   dbListProfiles,
   dbListProfilesWithMeta,
@@ -355,6 +358,39 @@ function evaluateRtRphEditAccess(params: {
   }
 
   return {canEdit: true};
+}
+
+function evaluateRemidiEditAccess(params: {
+  user: SessionUser;
+  pengaturan: Awaited<ReturnType<typeof dbGetPengaturan>>;
+  kelas: string;
+  isAssignedTeacher: boolean;
+}): {canEdit: boolean; reason?: string} {
+  const {user, pengaturan, kelas, isAssignedTeacher} = params;
+
+  if (user.role === 'admin') {
+    return {canEdit: true};
+  }
+
+  if (!hasPermission(user, pengaturan, 'nilai.edit_remidi')) {
+    return {
+      canEdit: false,
+      reason: 'Peran atau akun Anda tidak memiliki izin mengisi nilai remidi.',
+    };
+  }
+
+  const hasMonitoringAll = hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
+  const isWaliOfClass = Boolean(user.kelas_wali && user.kelas_wali === kelas);
+  const canEditWaliAll = hasPermission(user, pengaturan, 'nilai.edit_wali_all');
+
+  if (isAssignedTeacher || hasMonitoringAll || (isWaliOfClass && canEditWaliAll)) {
+    return {canEdit: true};
+  }
+
+  return {
+    canEdit: false,
+    reason: 'Anda tidak memiliki izin mengedit nilai remidi untuk kelas & mata pelajaran ini.',
+  };
 }
 
 function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -687,9 +723,17 @@ export function createApiApp(): express.Express {
       siswaByKelas.set(s.kelas, list);
     }
 
-    const nilaiIndex = new Map<string, {sas: number | null; rt: number | null; rph: number | null}>();
+    const nilaiIndex = new Map<
+      string,
+      {sas: number | null; rt: number | null; rph: number | null; nilai_remidi: number | null}
+    >();
     for (const n of nilaiRows) {
-      nilaiIndex.set(`${n.siswa_id}|${n.mapel_id}`, {sas: n.sas, rt: n.rt, rph: n.rph});
+      nilaiIndex.set(`${n.siswa_id}|${n.mapel_id}`, {
+        sas: n.sas,
+        rt: n.rt,
+        rph: n.rph,
+        nilai_remidi: n.nilai_remidi ?? null,
+      });
     }
 
     const capaianFilledSet = new Set<string>();
@@ -776,7 +820,8 @@ export function createApiApp(): express.Express {
           sasDoneTotal++;
           agg.sas_terisi++;
         }
-        const na = computeNilaiAkhir(sas, rt, rph, m.hanya_sas);
+        const naMurni = computeNilaiAkhir(sas, rt, rph, m.hanya_sas);
+        const na = computeEffectiveNilaiAkhir(naMurni, v?.nilai_remidi ?? null, m.kkm);
         if (na !== null) {
           naDoneTotal++;
           agg.nilai_akhir_terisi++;
@@ -815,7 +860,8 @@ export function createApiApp(): express.Express {
             if (capaianFilledSet.has(`${sid}|${m.id}`)) wCapaianDone++;
           }
           if (sas !== null) wSasDone++;
-          const na = computeNilaiAkhir(sas, rt, rph, m.hanya_sas);
+          const naMurni = computeNilaiAkhir(sas, rt, rph, m.hanya_sas);
+          const na = computeEffectiveNilaiAkhir(naMurni, v?.nilai_remidi ?? null, m.kkm);
           if (na !== null) {
             wNaDone++;
             if (isRemidi(na, m.kkm)) wRemidi++;
@@ -860,11 +906,16 @@ export function createApiApp(): express.Express {
           if (konversiSourceMapel) {
             for (const sid of waliSIds) {
               const raw = nilaiIndex.get(`${sid}|${konversiSourceMapel.id}`);
-              const na = computeNilaiAkhir(
+              const naMurni = computeNilaiAkhir(
                 raw?.sas ?? null,
                 raw?.rt ?? null,
                 raw?.rph ?? null,
                 konversiSourceMapel.hanya_sas
+              );
+              const na = computeEffectiveNilaiAkhir(
+                naMurni,
+                raw?.nilai_remidi ?? null,
+                konversiSourceMapel.kkm
               );
               konversiScoreBySiswa.set(sid, na);
             }
@@ -1029,9 +1080,17 @@ export function createApiApp(): express.Express {
       siswaByKelas.set(s.kelas, list);
     }
 
-    const nilaiIndex = new Map<string, {sas: number | null; rt: number | null; rph: number | null}>();
+    const nilaiIndex = new Map<
+      string,
+      {sas: number | null; rt: number | null; rph: number | null; nilai_remidi: number | null}
+    >();
     for (const n of nilaiRows) {
-      nilaiIndex.set(`${n.siswa_id}|${n.mapel_id}`, {sas: n.sas, rt: n.rt, rph: n.rph});
+      nilaiIndex.set(`${n.siswa_id}|${n.mapel_id}`, {
+        sas: n.sas,
+        rt: n.rt,
+        rph: n.rph,
+        nilai_remidi: n.nilai_remidi ?? null,
+      });
     }
 
     const capaianFilledSet = new Set<string>();
@@ -1102,7 +1161,8 @@ export function createApiApp(): express.Express {
         if (isInputLengkap(sas, rt, rph, mInfo.hanya_sas)) {
           terisi++;
         }
-        const na = computeNilaiAkhir(sas, rt, rph, mInfo.hanya_sas);
+        const naMurni = computeNilaiAkhir(sas, rt, rph, mInfo.hanya_sas);
+        const na = computeEffectiveNilaiAkhir(naMurni, val?.nilai_remidi ?? null, mInfo.kkm);
         if (na !== null) {
           nilaiAkhirTerisi++;
           if (isRemidi(na, mInfo.kkm)) {
@@ -1126,9 +1186,15 @@ export function createApiApp(): express.Express {
         isAssignedTeacher: isMappedTeacher,
         nowMs,
       });
+      const remidiAccess = evaluateRemidiEditAccess({
+        user,
+        pengaturan,
+        kelas: kInfo.nama,
+        isAssignedTeacher: isMappedTeacher,
+      });
       const canEdit = mInfo.hanya_sas
-        ? canEditSasGlobal
-        : rtRphAccess.canEdit || canEditSasGlobal;
+        ? canEditSasGlobal || (remidiAccess.canEdit && remidiCount > 0)
+        : rtRphAccess.canEdit || canEditSasGlobal || (remidiAccess.canEdit && remidiCount > 0);
       const deadlineStatus = getMapelDeadlineStatus(mInfo, nowMs);
 
       cards.push({
@@ -1158,6 +1224,7 @@ export function createApiApp(): express.Express {
               : 'Belum ada pengampu',
         is_own_subject: isOwnSubject,
         can_edit: canEdit,
+        can_edit_remidi: remidiAccess.canEdit,
         edit_reason: canEdit ? undefined : rtRphAccess.reason,
         tp_count: tpRes.counts.get(key) || 0,
         capaian_terisi: capaianTerisi,
@@ -1270,9 +1337,17 @@ export function createApiApp(): express.Express {
       isAssignedTeacher: hasAssignment,
     });
     const canEditRtRph = rtRphAccess.canEdit;
+    const remidiAccess = evaluateRemidiEditAccess({
+      user,
+      pengaturan,
+      kelas,
+      isAssignedTeacher: hasAssignment,
+    });
+    const canEditRemidi = remidiAccess.canEdit;
 
     const siswaIds = siswaList.map((s) => s.id);
-    const nilaiList = await dbListNilai({mapelId, siswaIds});
+    const nilaiBundle = await dbListNilaiWithMeta({mapelId, siswaIds});
+    const nilaiList = nilaiBundle.rows;
     const nilaiMap = new Map(nilaiList.map((n) => [n.siswa_id, n]));
 
     const rows: GradeRow[] = siswaList.map((s) => {
@@ -1280,7 +1355,15 @@ export function createApiApp(): express.Express {
       const sas = val?.sas ?? null;
       const rt = val?.rt ?? null;
       const rph = val?.rph ?? null;
-      const nilaiAkhir = computeNilaiAkhir(sas, rt, rph, mapel.hanya_sas);
+      const nilaiRemidi = val?.nilai_remidi ?? null;
+      const calc = computeNilaiBundle({
+        sas,
+        rt,
+        rph,
+        nilaiRemidi,
+        hanyaSas: mapel.hanya_sas,
+        kkm: mapel.kkm,
+      });
       return {
         siswa_id: s.id,
         nama: s.nama,
@@ -1289,9 +1372,13 @@ export function createApiApp(): express.Express {
         sas,
         rt,
         rph,
-        nilai_akhir: nilaiAkhir,
-        remidi: isRemidi(nilaiAkhir, mapel.kkm),
-        input_lengkap: isInputLengkap(sas, rt, rph, mapel.hanya_sas),
+        nilai_remidi: calc.nilai_remidi,
+        nilai_akhir_murni: calc.nilai_akhir_murni,
+        nilai_akhir: calc.nilai_akhir,
+        remidi: calc.remidi,
+        perlu_remidi: calc.perlu_remidi,
+        tuntas_remidi: calc.tuntas_remidi,
+        input_lengkap: calc.input_lengkap,
         diubah_pada: val?.diubah_pada ?? null,
       };
     });
@@ -1303,6 +1390,9 @@ export function createApiApp(): express.Express {
       can_edit_sas: canEditSas,
       can_edit_rt_rph: canEditRtRph,
       rt_rph_edit_reason: rtRphAccess.reason,
+      can_edit_remidi: canEditRemidi,
+      remidi_edit_reason: remidiAccess.reason,
+      remidi_migration_required: nilaiBundle.remidi_migration_required,
       rows,
     });
   });
@@ -1321,8 +1411,9 @@ export function createApiApp(): express.Express {
     const hasSas = Object.prototype.hasOwnProperty.call(req.body || {}, 'sas');
     const hasRt = Object.prototype.hasOwnProperty.call(req.body || {}, 'rt');
     const hasRph = Object.prototype.hasOwnProperty.call(req.body || {}, 'rph');
+    const hasRemidi = Object.prototype.hasOwnProperty.call(req.body || {}, 'nilai_remidi');
 
-    if (!hasSas && !hasRt && !hasRph) {
+    if (!hasSas && !hasRt && !hasRph && !hasRemidi) {
       res.status(400).json({error: 'Tidak ada kolom nilai yang dikirim.'});
       return;
     }
@@ -1378,10 +1469,26 @@ export function createApiApp(): express.Express {
       }
     }
 
+    if (hasRemidi) {
+      const remidiAccess = evaluateRemidiEditAccess({
+        user,
+        pengaturan,
+        kelas: siswa.kelas,
+        isAssignedTeacher: hasAssign,
+      });
+      if (!remidiAccess.canEdit) {
+        res.status(403).json({
+          error: remidiAccess.reason || 'Anda tidak diizinkan mengubah nilai remidi mapel ini.',
+        });
+        return;
+      }
+    }
+
     const existing = await dbGetNilaiOne(siswaId, mapelId);
     let nextSas = existing?.sas ?? null;
     let nextRt = existing?.rt ?? null;
     let nextRph = existing?.rph ?? null;
+    let nextRemidi = existing?.nilai_remidi ?? null;
 
     if (hasSas) {
       const parsed = parseScoreValue(req.body.sas);
@@ -1407,6 +1514,30 @@ export function createApiApp(): express.Express {
       }
       nextRph = parsed.value;
     }
+    if (hasRemidi) {
+      const parsed = parseScoreValue(req.body.nilai_remidi);
+      if (!parsed.valid) {
+        res.status(400).json({error: 'Nilai Remidi harus bilangan bulat antara 0 sampai 100.'});
+        return;
+      }
+      nextRemidi = parsed.value;
+    }
+
+    const nextMurni = computeNilaiAkhir(nextSas, nextRt, nextRph, mapel.hanya_sas);
+    if (hasRemidi && nextRemidi !== null) {
+      if (nextMurni === null) {
+        res.status(400).json({
+          error: 'Lengkapi nilai utama terlebih dahulu sebelum mengisi nilai remidi.',
+        });
+        return;
+      }
+      if (nextMurni >= mapel.kkm) {
+        res.status(400).json({
+          error: `Siswa sudah tuntas (Nilai Murni ${nextMurni} ≥ KKM ${mapel.kkm}), tidak memerlukan nilai remidi.`,
+        });
+        return;
+      }
+    }
 
     const nowIso = new Date().toISOString();
     await dbUpsertNilai({
@@ -1415,18 +1546,28 @@ export function createApiApp(): express.Express {
       sas: nextSas,
       rt: nextRt,
       rph: nextRph,
+      ...(hasRemidi ? {nilai_remidi: nextRemidi} : {}),
       diubah_pada: nowIso,
       diubah_oleh: user.id,
     });
 
-    const nilaiAkhir = computeNilaiAkhir(nextSas, nextRt, nextRph, mapel.hanya_sas);
-    const prevNilaiAkhir = existing
-      ? computeNilaiAkhir(
-          existing.sas ?? null,
-          existing.rt ?? null,
-          existing.rph ?? null,
-          mapel.hanya_sas
-        )
+    const nextCalc = computeNilaiBundle({
+      sas: nextSas,
+      rt: nextRt,
+      rph: nextRph,
+      nilaiRemidi: nextRemidi,
+      hanyaSas: mapel.hanya_sas,
+      kkm: mapel.kkm,
+    });
+    const prevCalc = existing
+      ? computeNilaiBundle({
+          sas: existing.sas ?? null,
+          rt: existing.rt ?? null,
+          rph: existing.rph ?? null,
+          nilaiRemidi: existing.nilai_remidi ?? null,
+          hanyaSas: mapel.hanya_sas,
+          kkm: mapel.kkm,
+        })
       : null;
 
     const diffs: string[] = [];
@@ -1439,13 +1580,17 @@ export function createApiApp(): express.Express {
     if (hasRph && (existing?.rph ?? null) !== nextRph) {
       diffs.push(`RPH: ${existing?.rph ?? '—'} → ${nextRph ?? '—'}`);
     }
+    if (hasRemidi && (existing?.nilai_remidi ?? null) !== nextRemidi) {
+      diffs.push(`Remidi: ${existing?.nilai_remidi ?? '—'} → ${nextRemidi ?? '—'}`);
+    }
     if (diffs.length > 0) {
-      if (prevNilaiAkhir !== nilaiAkhir) {
-        diffs.push(`Akhir: ${prevNilaiAkhir ?? '—'} → ${nilaiAkhir ?? '—'}`);
+      const prevAkhir = prevCalc?.nilai_akhir ?? null;
+      if (prevAkhir !== nextCalc.nilai_akhir) {
+        diffs.push(`Akhir: ${prevAkhir ?? '—'} → ${nextCalc.nilai_akhir ?? '—'}`);
       }
       void dbAppendActivityLog({
         kategori: 'nilai',
-        aksi: 'ubah_nilai',
+        aksi: hasRemidi && !hasSas && !hasRt && !hasRph ? 'ubah_nilai_remidi' : 'ubah_nilai',
         pelaku_id: user.id,
         pelaku_nama: user.nama,
         pelaku_role: user.role,
@@ -1460,13 +1605,17 @@ export function createApiApp(): express.Express {
             sas: existing?.sas ?? null,
             rt: existing?.rt ?? null,
             rph: existing?.rph ?? null,
-            nilai_akhir: prevNilaiAkhir,
+            nilai_remidi: existing?.nilai_remidi ?? null,
+            nilai_akhir_murni: prevCalc?.nilai_akhir_murni ?? null,
+            nilai_akhir: prevAkhir,
           },
           after: {
             sas: nextSas,
             rt: nextRt,
             rph: nextRph,
-            nilai_akhir: nilaiAkhir,
+            nilai_remidi: nextRemidi,
+            nilai_akhir_murni: nextCalc.nilai_akhir_murni,
+            nilai_akhir: nextCalc.nilai_akhir,
           },
         },
       });
@@ -1480,9 +1629,13 @@ export function createApiApp(): express.Express {
       sas: nextSas,
       rt: nextRt,
       rph: nextRph,
-      nilai_akhir: nilaiAkhir,
-      remidi: isRemidi(nilaiAkhir, mapel.kkm),
-      input_lengkap: isInputLengkap(nextSas, nextRt, nextRph, mapel.hanya_sas),
+      nilai_remidi: nextCalc.nilai_remidi,
+      nilai_akhir_murni: nextCalc.nilai_akhir_murni,
+      nilai_akhir: nextCalc.nilai_akhir,
+      remidi: nextCalc.remidi,
+      perlu_remidi: nextCalc.perlu_remidi,
+      tuntas_remidi: nextCalc.tuntas_remidi,
+      input_lengkap: nextCalc.input_lengkap,
       diubah_pada: nowIso,
     };
 
@@ -1547,10 +1700,22 @@ export function createApiApp(): express.Express {
       });
 
       const siswaIds = siswaRows.map((s) => s.id);
-      const nilaiRows = siswaIds.length > 0 ? await dbListNilai({siswaIds}) : [];
-      const nilaiByKey = new Map<string, {sas: number | null; rt: number | null; rph: number | null}>();
+      const nilaiMeta =
+        siswaIds.length > 0
+          ? await dbListNilaiWithMeta({siswaIds})
+          : {rows: [], remidi_migration_required: false};
+      const nilaiRows = nilaiMeta.rows;
+      const nilaiByKey = new Map<
+        string,
+        {sas: number | null; rt: number | null; rph: number | null; nilai_remidi: number | null}
+      >();
       for (const n of nilaiRows) {
-        nilaiByKey.set(`${n.siswa_id}|${n.mapel_id}`, {sas: n.sas, rt: n.rt, rph: n.rph});
+        nilaiByKey.set(`${n.siswa_id}|${n.mapel_id}`, {
+          sas: n.sas,
+          rt: n.rt,
+          rph: n.rph,
+          nilai_remidi: n.nilai_remidi ?? null,
+        });
       }
 
       const editAccessCache = new Map<string, boolean>();
@@ -1571,6 +1736,21 @@ export function createApiApp(): express.Express {
         return allowed;
       };
 
+      const remidiAccessCache = new Map<string, boolean>();
+      const canEditCellRemidi = (kelasName: string, mapelId: string): boolean => {
+        const cKey = `${kelasName}|${mapelId}`;
+        if (remidiAccessCache.has(cKey)) return remidiAccessCache.get(cKey)!;
+        const taughtSet = taughtMapelByKelas.get(kelasName);
+        const allowed = evaluateRemidiEditAccess({
+          user,
+          pengaturan,
+          kelas: kelasName,
+          isAssignedTeacher: Boolean(taughtSet?.has(mapelId)),
+        }).canEdit;
+        remidiAccessCache.set(cKey, allowed);
+        return allowed;
+      };
+
       const editableMapelIdSet = new Set<string>();
       const students: LegerStudentRow[] = siswaRows.map((s) => {
         const isWaliOfRowClass = user.kelas_wali === s.kelas;
@@ -1587,10 +1767,15 @@ export function createApiApp(): express.Express {
               sas: null,
               rt: null,
               rph: null,
+              nilai_remidi: null,
+              nilai_akhir_murni: null,
               nilai_akhir: null,
               remidi: false,
+              perlu_remidi: false,
+              tuntas_remidi: false,
               input_lengkap: false,
               can_edit_rt_rph: false,
+              can_edit_remidi: false,
               hidden: true,
             };
             continue;
@@ -1601,20 +1786,32 @@ export function createApiApp(): express.Express {
           const sas = raw?.sas ?? null;
           const rt = raw?.rt ?? null;
           const rph = raw?.rph ?? null;
-          const nilaiAkhir = computeNilaiAkhir(sas, rt, rph, m.hanya_sas);
-          const lengkap = isInputLengkap(sas, rt, rph, m.hanya_sas);
-          if (lengkap) terisiMapel++;
+          const calc = computeNilaiBundle({
+            sas,
+            rt,
+            rph,
+            nilaiRemidi: raw?.nilai_remidi ?? null,
+            hanyaSas: m.hanya_sas,
+            kkm: m.kkm,
+          });
+          if (calc.input_lengkap) terisiMapel++;
           const canEditRt = canEditCellRtRph(s.kelas, m);
+          const canEditRem = canEditCellRemidi(s.kelas, m.id);
           if (canEditRt) editableMapelIdSet.add(m.id);
 
           byMapel[m.id] = {
             sas,
             rt,
             rph,
-            nilai_akhir: nilaiAkhir,
-            remidi: isRemidi(nilaiAkhir, m.kkm),
-            input_lengkap: lengkap,
+            nilai_remidi: calc.nilai_remidi,
+            nilai_akhir_murni: calc.nilai_akhir_murni,
+            nilai_akhir: calc.nilai_akhir,
+            remidi: calc.remidi,
+            perlu_remidi: calc.perlu_remidi,
+            tuntas_remidi: calc.tuntas_remidi,
+            input_lengkap: calc.input_lengkap,
             can_edit_rt_rph: canEditRt,
+            can_edit_remidi: canEditRem,
           };
         }
 
@@ -1642,6 +1839,7 @@ export function createApiApp(): express.Express {
         can_edit_sas: canEditSas,
         editable_mapel_ids: Array.from(editableMapelIdSet),
         accessible_kelas: accessibleKelas,
+        remidi_migration_required: nilaiMeta.remidi_migration_required,
       });
       return;
     }
@@ -1670,10 +1868,22 @@ export function createApiApp(): express.Express {
 
     const siswaRows = await dbListSiswa(kelas);
     const siswaIds = siswaRows.map((s) => s.id);
-    const nilaiRows = siswaIds.length > 0 ? await dbListNilai({siswaIds}) : [];
-    const nilaiByKey = new Map<string, {sas: number | null; rt: number | null; rph: number | null}>();
+    const nilaiMeta =
+      siswaIds.length > 0
+        ? await dbListNilaiWithMeta({siswaIds})
+        : {rows: [], remidi_migration_required: false};
+    const nilaiRows = nilaiMeta.rows;
+    const nilaiByKey = new Map<
+      string,
+      {sas: number | null; rt: number | null; rph: number | null; nilai_remidi: number | null}
+    >();
     for (const n of nilaiRows) {
-      nilaiByKey.set(`${n.siswa_id}|${n.mapel_id}`, {sas: n.sas, rt: n.rt, rph: n.rph});
+      nilaiByKey.set(`${n.siswa_id}|${n.mapel_id}`, {
+        sas: n.sas,
+        rt: n.rt,
+        rph: n.rph,
+        nilai_remidi: n.nilai_remidi ?? null,
+      });
     }
 
     const editableMapelIds = visibleMapel
@@ -1690,6 +1900,19 @@ export function createApiApp(): express.Express {
       })
       .map((m) => m.id);
     const editableSet = new Set(editableMapelIds);
+    const editableRemidiSet = new Set(
+      visibleMapel
+        .filter(
+          (m) =>
+            evaluateRemidiEditAccess({
+              user,
+              pengaturan,
+              kelas,
+              isAssignedTeacher: taughtMapelIds.includes(m.id),
+            }).canEdit
+        )
+        .map((m) => m.id)
+    );
 
     const students: LegerStudentRow[] = siswaRows.map((s) => {
       const byMapel: Record<string, LegerCell> = {};
@@ -1700,17 +1923,28 @@ export function createApiApp(): express.Express {
         const sas = raw?.sas ?? null;
         const rt = raw?.rt ?? null;
         const rph = raw?.rph ?? null;
-        const nilaiAkhir = computeNilaiAkhir(sas, rt, rph, m.hanya_sas);
-        const lengkap = isInputLengkap(sas, rt, rph, m.hanya_sas);
-        if (lengkap) terisiMapel++;
+        const calc = computeNilaiBundle({
+          sas,
+          rt,
+          rph,
+          nilaiRemidi: raw?.nilai_remidi ?? null,
+          hanyaSas: m.hanya_sas,
+          kkm: m.kkm,
+        });
+        if (calc.input_lengkap) terisiMapel++;
         byMapel[m.id] = {
           sas,
           rt,
           rph,
-          nilai_akhir: nilaiAkhir,
-          remidi: isRemidi(nilaiAkhir, m.kkm),
-          input_lengkap: lengkap,
+          nilai_remidi: calc.nilai_remidi,
+          nilai_akhir_murni: calc.nilai_akhir_murni,
+          nilai_akhir: calc.nilai_akhir,
+          remidi: calc.remidi,
+          perlu_remidi: calc.perlu_remidi,
+          tuntas_remidi: calc.tuntas_remidi,
+          input_lengkap: calc.input_lengkap,
           can_edit_rt_rph: !m.hanya_sas && editableSet.has(m.id),
+          can_edit_remidi: editableRemidiSet.has(m.id),
         };
       }
 
@@ -1738,6 +1972,7 @@ export function createApiApp(): express.Express {
       can_edit_sas: canEditSas,
       editable_mapel_ids: editableMapelIds,
       accessible_kelas: accessibleKelas,
+      remidi_migration_required: nilaiMeta.remidi_migration_required,
     });
   });
 
@@ -1779,9 +2014,17 @@ export function createApiApp(): express.Express {
         : [];
 
     const taughtPairs = new Set(userMappings.map((m) => `${m.kelas}|${m.mapel_id}`));
-    const nilaiMap = new Map<string, {sas: number | null; rt: number | null; rph: number | null}>();
+    const nilaiMap = new Map<
+      string,
+      {sas: number | null; rt: number | null; rph: number | null; nilai_remidi: number | null}
+    >();
     for (const n of nilaiRows) {
-      nilaiMap.set(`${n.siswa_id}|${n.mapel_id}`, {sas: n.sas, rt: n.rt, rph: n.rph});
+      nilaiMap.set(`${n.siswa_id}|${n.mapel_id}`, {
+        sas: n.sas,
+        rt: n.rt,
+        rph: n.rph,
+        nilai_remidi: n.nilai_remidi ?? null,
+      });
     }
 
     const items: RemidiItem[] = [];
@@ -1796,8 +2039,15 @@ export function createApiApp(): express.Express {
         const sas = raw?.sas ?? null;
         const rt = raw?.rt ?? null;
         const rph = raw?.rph ?? null;
-        const na = computeNilaiAkhir(sas, rt, rph, m.hanya_sas);
-        if (na !== null && isRemidi(na, m.kkm)) {
+        const calc = computeNilaiBundle({
+          sas,
+          rt,
+          rph,
+          nilaiRemidi: raw?.nilai_remidi ?? null,
+          hanyaSas: m.hanya_sas,
+          kkm: m.kkm,
+        });
+        if (calc.nilai_akhir !== null && calc.remidi) {
           items.push({
             siswa_id: s.id,
             siswa_nama: s.nama,
@@ -1809,7 +2059,9 @@ export function createApiApp(): express.Express {
             sas,
             rt,
             rph,
-            nilai_akhir: na,
+            nilai_remidi: calc.nilai_remidi,
+            nilai_akhir_murni: calc.nilai_akhir_murni,
+            nilai_akhir: calc.nilai_akhir,
           });
         }
       }
@@ -4771,11 +5023,16 @@ export function createApiApp(): express.Express {
       const bySiswa: Record<string, {nilai: number | null; predikat: string}> = {};
       for (const s of students) {
         const n = nilaiMap.get(s.id);
-        const na = computeNilaiAkhir(
+        const naMurni = computeNilaiAkhir(
           n?.sas ?? null,
           n?.rt ?? null,
           n?.rph ?? null,
           konversiMapel.hanya_sas
+        );
+        const na = computeEffectiveNilaiAkhir(
+          naMurni,
+          n?.nilai_remidi ?? null,
+          konversiMapel.kkm
         );
         bySiswa[s.id] = {
           nilai: na,
@@ -4940,15 +5197,24 @@ export function createApiApp(): express.Express {
       .filter((n) => mapelById.has(n.mapel_id))
       .map((n) => {
         const m = mapelById.get(n.mapel_id)!;
-        const na = computeNilaiAkhir(n.sas ?? null, n.rt ?? null, n.rph ?? null, m.hanya_sas);
+        const calc = computeNilaiBundle({
+          sas: n.sas ?? null,
+          rt: n.rt ?? null,
+          rph: n.rph ?? null,
+          nilaiRemidi: n.nilai_remidi ?? null,
+          hanyaSas: m.hanya_sas,
+          kkm: m.kkm,
+        });
         return {
           siswa_id: n.siswa_id,
           mapel_id: n.mapel_id,
           sas: n.sas ?? null,
           rt: n.rt ?? null,
           rph: n.rph ?? null,
-          nilai_akhir: na,
-          remidi: isRemidi(na, m.kkm),
+          nilai_remidi: calc.nilai_remidi,
+          nilai_akhir_murni: calc.nilai_akhir_murni,
+          nilai_akhir: calc.nilai_akhir,
+          remidi: calc.remidi,
         };
       });
 
@@ -5053,11 +5319,16 @@ export function createApiApp(): express.Express {
         const konversiMapel = findKonversiSourceMapel(activeMapels, konversiConfig);
         if (konversiMapel) {
           const nilaiOne = await dbGetNilaiOne(siswa.id, konversiMapel.id);
-          const na = computeNilaiAkhir(
+          const naMurni = computeNilaiAkhir(
             nilaiOne?.sas ?? null,
             nilaiOne?.rt ?? null,
             nilaiOne?.rph ?? null,
             konversiMapel.hanya_sas
+          );
+          const na = computeEffectiveNilaiAkhir(
+            naMurni,
+            nilaiOne?.nilai_remidi ?? null,
+            konversiMapel.kkm
           );
           lockedUtamaPredikat = convertNilaiToPredikat(na, konversiConfig);
         }
@@ -5368,7 +5639,8 @@ export function createApiApp(): express.Express {
     const nilaiBySiswa = new Map(nilaiList.map((n) => [n.siswa_id, n]));
     const students = studentBundle.rows.map((s) => {
       const n = nilaiBySiswa.get(s.id);
-      const na = computeNilaiAkhir(n?.sas ?? null, n?.rt ?? null, n?.rph ?? null, mapel.hanya_sas);
+      const naMurni = computeNilaiAkhir(n?.sas ?? null, n?.rt ?? null, n?.rph ?? null, mapel.hanya_sas);
+      const na = computeEffectiveNilaiAkhir(naMurni, n?.nilai_remidi ?? null, mapel.kkm);
       return {
         siswa_id: s.id,
         nama: s.nama,

@@ -90,7 +90,7 @@ function AssignmentCardButton({
               {card.guru_nama}
             </div>
           )}
-          {(hasScheduleBadge || (!card.can_edit && card.edit_reason)) && (
+          {(hasScheduleBadge || (!card.can_edit && card.edit_reason) || card.remidi_count > 0) && (
             <div className="mt-1.5 flex flex-wrap items-center gap-1">
               {hasScheduleBadge && (
                 <span
@@ -99,6 +99,26 @@ function AssignmentCardButton({
                 >
                   <CalendarClock className="w-2.5 h-2.5 shrink-0" />
                   <span>{deadlineStatus.short_badge || deadlineStatus.detail_text}</span>
+                </span>
+              )}
+              {card.remidi_count > 0 && (
+                <span
+                  title={
+                    card.can_edit_remidi
+                      ? `${card.remidi_count} siswa perlu remidi — dapat diisi`
+                      : `${card.remidi_count} siswa masih di bawah KKM`
+                  }
+                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                    card.can_edit_remidi
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : 'border-rose-200 bg-rose-50 text-rose-700'
+                  }`}
+                >
+                  <span>
+                    {card.can_edit_remidi
+                      ? `Remidi Terbuka (${card.remidi_count})`
+                      : `Remidi (${card.remidi_count})`}
+                  </span>
                 </span>
               )}
               {!card.can_edit && (

@@ -58,6 +58,7 @@ export interface DbNilaiRow {
   sas: number | null;
   rt: number | null;
   rph: number | null;
+  nilai_remidi: number | null;
   diubah_pada: string;
   diubah_oleh: string | null;
 }
@@ -1382,46 +1383,110 @@ export async function dbClearAllGuruMapel(): Promise<void> {
   await supabase.from(SB_TABLES.guru_mapel).delete().neq('id', '00000000-0000-0000-0000-000000000000');
 }
 
+const NILAI_BASE_COLS = 'id, siswa_id, mapel_id, sas, rt, rph, diubah_pada, diubah_oleh';
+const NILAI_FULL_COLS =
+  'id, siswa_id, mapel_id, sas, rt, rph, nilai_remidi, diubah_pada, diubah_oleh';
+
+type NilaiSelectRow = Partial<DbNilaiRow> & {id: string; siswa_id: string; mapel_id: string};
+
+function normalizeNilaiRow(row: NilaiSelectRow): DbNilaiRow {
+  return {
+    id: row.id,
+    siswa_id: row.siswa_id,
+    mapel_id: row.mapel_id,
+    sas: row.sas ?? null,
+    rt: row.rt ?? null,
+    rph: row.rph ?? null,
+    nilai_remidi: row.nilai_remidi ?? null,
+    diubah_pada: row.diubah_pada || '',
+    diubah_oleh: row.diubah_oleh ?? null,
+  };
+}
+
+export async function dbListNilaiWithMeta(filter?: {
+  mapelId?: string;
+  siswaIds?: string[];
+}): Promise<{rows: DbNilaiRow[]; remidi_migration_required: boolean}> {
+  const supabase = requireSupabase();
+
+  const runQuery = async (selectCols: string): Promise<DbNilaiRow[]> => {
+    if (filter?.siswaIds) {
+      if (filter.siswaIds.length === 0) return [];
+      const results: DbNilaiRow[] = [];
+      const ID_CHUNK_SIZE = 200;
+      for (let i = 0; i < filter.siswaIds.length; i += ID_CHUNK_SIZE) {
+        const idChunk = filter.siswaIds.slice(i, i + ID_CHUNK_SIZE);
+        const chunkRows = await fetchAllSupabaseRows<NilaiSelectRow>((from, to) => {
+          let q = supabase.from(SB_TABLES.nilai).select(selectCols).in('siswa_id', idChunk);
+          if (filter.mapelId) q = q.eq('mapel_id', filter.mapelId);
+          return q.order('id', {ascending: true}).range(from, to) as unknown as PromiseLike<{
+            data: NilaiSelectRow[] | null;
+            error: {message: string} | null;
+          }>;
+        });
+        results.push(...chunkRows.map(normalizeNilaiRow));
+      }
+      return results;
+    }
+
+    const rows = await fetchAllSupabaseRows<NilaiSelectRow>((from, to) => {
+      let q = supabase.from(SB_TABLES.nilai).select(selectCols);
+      if (filter?.mapelId) q = q.eq('mapel_id', filter.mapelId);
+      return q.order('id', {ascending: true}).range(from, to) as unknown as PromiseLike<{
+        data: NilaiSelectRow[] | null;
+        error: {message: string} | null;
+      }>;
+    });
+    return rows.map(normalizeNilaiRow);
+  };
+
+  try {
+    const rows = await runQuery(NILAI_FULL_COLS);
+    return {rows, remidi_migration_required: false};
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (isMissingColumnError(msg) && msg.toLowerCase().includes('nilai_remidi')) {
+      const rows = await runQuery(NILAI_BASE_COLS);
+      return {rows, remidi_migration_required: true};
+    }
+    throw err;
+  }
+}
+
 export async function dbListNilai(filter?: {
   mapelId?: string;
   siswaIds?: string[];
 }): Promise<DbNilaiRow[]> {
-  const supabase = requireSupabase();
-  const selectCols = 'id, siswa_id, mapel_id, sas, rt, rph, diubah_pada, diubah_oleh';
-
-  if (filter?.siswaIds) {
-    if (filter.siswaIds.length === 0) return [];
-    const results: DbNilaiRow[] = [];
-    const ID_CHUNK_SIZE = 200;
-    for (let i = 0; i < filter.siswaIds.length; i += ID_CHUNK_SIZE) {
-      const idChunk = filter.siswaIds.slice(i, i + ID_CHUNK_SIZE);
-      const chunkRows = await fetchAllSupabaseRows<DbNilaiRow>((from, to) => {
-        let q = supabase.from(SB_TABLES.nilai).select(selectCols).in('siswa_id', idChunk);
-        if (filter.mapelId) q = q.eq('mapel_id', filter.mapelId);
-        return q.order('id', {ascending: true}).range(from, to);
-      });
-      results.push(...chunkRows);
-    }
-    return results;
-  }
-
-  return fetchAllSupabaseRows<DbNilaiRow>((from, to) => {
-    let q = supabase.from(SB_TABLES.nilai).select(selectCols);
-    if (filter?.mapelId) q = q.eq('mapel_id', filter.mapelId);
-    return q.order('id', {ascending: true}).range(from, to);
-  });
+  const {rows} = await dbListNilaiWithMeta(filter);
+  return rows;
 }
 
 export async function dbGetNilaiOne(siswaId: string, mapelId: string): Promise<DbNilaiRow | null> {
   const supabase = requireSupabase();
   const {data, error} = await supabase
     .from(SB_TABLES.nilai)
-    .select('id, siswa_id, mapel_id, sas, rt, rph, diubah_pada, diubah_oleh')
+    .select(NILAI_FULL_COLS)
     .eq('siswa_id', siswaId)
     .eq('mapel_id', mapelId)
     .maybeSingle();
-  if (error) throw new Error(error.message);
-  return (data as DbNilaiRow) || null;
+  if (error) {
+    if (isMissingColumnError(error.message) && error.message.toLowerCase().includes('nilai_remidi')) {
+      const fallback = await supabase
+        .from(SB_TABLES.nilai)
+        .select(NILAI_BASE_COLS)
+        .eq('siswa_id', siswaId)
+        .eq('mapel_id', mapelId)
+        .maybeSingle();
+      if (fallback.error) throw new Error(fallback.error.message);
+      return fallback.data
+        ? normalizeNilaiRow(fallback.data as Partial<DbNilaiRow> & {id: string; siswa_id: string; mapel_id: string})
+        : null;
+    }
+    throw new Error(error.message);
+  }
+  return data
+    ? normalizeNilaiRow(data as Partial<DbNilaiRow> & {id: string; siswa_id: string; mapel_id: string})
+    : null;
 }
 
 export async function dbUpsertNilai(payload: {
@@ -1430,12 +1495,34 @@ export async function dbUpsertNilai(payload: {
   sas: number | null;
   rt: number | null;
   rph: number | null;
+  nilai_remidi?: number | null;
   diubah_pada: string;
   diubah_oleh: string | null;
 }): Promise<void> {
   const supabase = requireSupabase();
-  const {error} = await supabase.from(SB_TABLES.nilai).upsert(payload, {onConflict: 'siswa_id,mapel_id'});
-  if (error) throw new Error(error.message);
+  const upsertRow: Record<string, unknown> = {
+    siswa_id: payload.siswa_id,
+    mapel_id: payload.mapel_id,
+    sas: payload.sas,
+    rt: payload.rt,
+    rph: payload.rph,
+    diubah_pada: payload.diubah_pada,
+    diubah_oleh: payload.diubah_oleh,
+  };
+  if (payload.nilai_remidi !== undefined) {
+    upsertRow.nilai_remidi = payload.nilai_remidi;
+  }
+  const {error} = await supabase
+    .from(SB_TABLES.nilai)
+    .upsert(upsertRow, {onConflict: 'siswa_id,mapel_id'});
+  if (error) {
+    if (isMissingColumnError(error.message) && error.message.toLowerCase().includes('nilai_remidi')) {
+      throw new Error(
+        'Kolom nilai_remidi belum ada di database. Silakan jalankan supabase/migrations/20261217_nilai_remidi.sql di Supabase SQL Editor.'
+      );
+    }
+    throw new Error(error.message);
+  }
 }
 
 export async function dbBatchUpsertNilai(

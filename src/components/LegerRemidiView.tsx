@@ -4,7 +4,11 @@ import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {getExamShortCode} from '../lib/examLabel';
 import {exportLegerToExcel} from '../lib/excelExport';
 import {hasPermission} from '../lib/permissions';
-import {getNilaiAkhirStatus} from '../lib/scoreStatus';
+import {
+  computeClientEffectiveNilaiAkhir,
+  computeClientNilaiAkhir,
+  getNilaiAkhirStatus,
+} from '../lib/scoreStatus';
 import {readNavViewState, readViewState, writeViewState} from '../lib/viewStateCache';
 import type {
   KelasItem,
@@ -98,6 +102,7 @@ export function LegerRemidiView({
   const [editSas, setEditSas] = useState('');
   const [editRt, setEditRt] = useState('');
   const [editRph, setEditRph] = useState('');
+  const [editRemidi, setEditRemidi] = useState('');
   const [savingCell, setSavingCell] = useState(false);
   const [cellSaveError, setCellSaveError] = useState('');
   const [showShareWahaModal, setShowShareWahaModal] = useState(false);
@@ -193,6 +198,11 @@ export function LegerRemidiView({
     setEditSas(cell.sas !== null ? String(cell.sas) : '');
     setEditRt(cell.rt !== null ? String(cell.rt) : '');
     setEditRph(cell.rph !== null ? String(cell.rph) : '');
+    setEditRemidi(
+      cell.nilai_remidi !== null && cell.nilai_remidi !== undefined
+        ? String(cell.nilai_remidi)
+        : ''
+    );
     setCellSaveError('');
   };
 
@@ -205,23 +215,113 @@ export function LegerRemidiView({
     return leger.editable_mapel_ids.includes(selectedCell.mapel.id);
   }, [leger, selectedCell]);
 
+  const canEditSelectedCellRemidi = useMemo(() => {
+    if (!selectedCell) return false;
+    return Boolean(selectedCell.cell.can_edit_remidi);
+  }, [selectedCell]);
+
+  const modalPreview = useMemo(() => {
+    if (!selectedCell) {
+      return {
+        murni: null as number | null,
+        remidi: null as number | null,
+        final: null as number | null,
+        showRemidi: false,
+      };
+    }
+    const parseInput = (raw: string, fallback: number | null) => {
+      const trimmed = raw.trim();
+      if (trimmed === '') return null;
+      const n = Number(trimmed);
+      return Number.isFinite(n) && n >= 0 && n <= 100 ? n : fallback;
+    };
+    const sasVal = leger?.can_edit_sas
+      ? parseInput(editSas, selectedCell.cell.sas)
+      : selectedCell.cell.sas;
+    const rtVal = canEditSelectedCellRtRph
+      ? parseInput(editRt, selectedCell.cell.rt)
+      : selectedCell.cell.rt;
+    const rphVal = canEditSelectedCellRtRph
+      ? parseInput(editRph, selectedCell.cell.rph)
+      : selectedCell.cell.rph;
+    const murni = computeClientNilaiAkhir(
+      sasVal,
+      rtVal,
+      rphVal,
+      selectedCell.mapel.hanya_sas
+    );
+    const remidiVal = canEditSelectedCellRemidi
+      ? parseInput(editRemidi, selectedCell.cell.nilai_remidi ?? null)
+      : (selectedCell.cell.nilai_remidi ?? null);
+    const final = computeClientEffectiveNilaiAkhir(
+      murni,
+      remidiVal,
+      selectedCell.mapel.kkm
+    );
+    const showRemidi =
+      (murni !== null && murni < selectedCell.mapel.kkm) ||
+      (selectedCell.cell.nilai_remidi !== null && selectedCell.cell.nilai_remidi !== undefined) ||
+      editRemidi.trim() !== '';
+    return {murni, remidi: remidiVal, final, showRemidi};
+  }, [
+    selectedCell,
+    leger?.can_edit_sas,
+    canEditSelectedCellRtRph,
+    canEditSelectedCellRemidi,
+    editSas,
+    editRt,
+    editRph,
+    editRemidi,
+  ]);
+
   const handleSaveCell = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCell || !leger) return;
-    setSavingCell(true);
     setCellSaveError('');
+
+    const parseModalNum = (raw: string, label: string): {ok: boolean; val: number | null} => {
+      const t = raw.trim();
+      if (t === '') return {ok: true, val: null};
+      if (!/^\d+$/.test(t)) {
+        setCellSaveError(`${label} harus angka bulat 0–100.`);
+        return {ok: false, val: null};
+      }
+      const n = Number(t);
+      if (n < 0 || n > 100) {
+        setCellSaveError(`${label} harus bernilai antara 0 sampai 100.`);
+        return {ok: false, val: null};
+      }
+      return {ok: true, val: n};
+    };
+
+    const body: Record<string, unknown> = {
+      siswa_id: selectedCell.siswaId,
+      mapel_id: selectedCell.mapel.id,
+    };
+    if (leger.can_edit_sas) {
+      const p = parseModalNum(editSas, examCode);
+      if (!p.ok) return;
+      body.sas = p.val;
+    }
+    if (canEditSelectedCellRtRph) {
+      const pRt = parseModalNum(editRt, 'Nilai RT');
+      if (!pRt.ok) return;
+      const pRph = parseModalNum(editRph, 'Nilai RPH');
+      if (!pRph.ok) return;
+      body.rt = pRt.val;
+      body.rph = pRph.val;
+    }
+    if (canEditSelectedCellRemidi) {
+      const pRem = parseModalNum(editRemidi, 'Nilai Remidi');
+      if (!pRem.ok) return;
+      const prevRem = selectedCell.cell.nilai_remidi ?? null;
+      if (pRem.val !== prevRem) {
+        body.nilai_remidi = pRem.val;
+      }
+    }
+
+    setSavingCell(true);
     try {
-      const body: Record<string, unknown> = {
-        siswa_id: selectedCell.siswaId,
-        mapel_id: selectedCell.mapel.id,
-      };
-      if (leger.can_edit_sas) {
-        body.sas = editSas.trim() === '' ? null : Number(editSas.trim());
-      }
-      if (canEditSelectedCellRtRph) {
-        body.rt = editRt.trim() === '' ? null : Number(editRt.trim());
-        body.rph = editRph.trim() === '' ? null : Number(editRph.trim());
-      }
       await apiFetch('/api/nilai', {
         method: 'PATCH',
         body: JSON.stringify(body),
@@ -433,6 +533,10 @@ export function LegerRemidiView({
         {subTab === 'leger' && (
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] sm:text-xs text-slate-600">
             <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded bg-emerald-100 border border-emerald-300 inline-block" />
+              Tuntas via Remidi (ᴿ)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded bg-blue-100 border border-blue-300 inline-block" />
               1–3 poin di bawah KKM
             </span>
@@ -447,6 +551,20 @@ export function LegerRemidiView({
           </div>
         )}
       </div>
+
+      {leger?.remidi_migration_required && user.role === 'admin' && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-semibold">Kolom Nilai Remidi belum aktif di database:</span>{' '}
+            Jalankan migrasi{' '}
+            <code className="font-mono bg-amber-100 px-1 rounded">
+              supabase/migrations/20261217_nilai_remidi.sql
+            </code>{' '}
+            di SQL Editor Supabase agar fitur input nilai remidi dapat digunakan.
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-800">
@@ -524,6 +642,9 @@ export function LegerRemidiView({
                         const isNearKkm = scoreStatus === 'dekat_kkm';
                         const isFarRemidi = scoreStatus === 'remidi';
                         const isCellBelowKkm = isNearKkm || isFarRemidi;
+                        const isTuntasRemidi = Boolean(cell?.tuntas_remidi);
+                        const hasRemidiNote =
+                          cell?.nilai_remidi !== null && cell?.nilai_remidi !== undefined;
 
                         return (
                           <td key={m.id} className="p-1 text-center">
@@ -537,16 +658,24 @@ export function LegerRemidiView({
                                   ? 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
                                   : isFarRemidi
                                     ? 'bg-red-50 text-red-800 border border-red-200 hover:bg-red-100'
-                                    : isEmpty
-                                      ? 'bg-amber-50/70 text-slate-400 border border-amber-200/70 hover:bg-amber-100/70'
-                                      : 'text-slate-900 hover:bg-slate-100'
+                                    : isTuntasRemidi
+                                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                                      : isEmpty
+                                        ? 'bg-amber-50/70 text-slate-400 border border-amber-200/70 hover:bg-amber-100/70'
+                                        : 'text-slate-900 hover:bg-slate-100'
                               }`}
                               title={`${st.nama} (${st.kelas}) — ${m.nama}${
-                                isNearKkm ? ` (Selisih ${m.kkm - (cell?.nilai_akhir ?? 0)} poin dari KKM)` : ''
+                                isNearKkm
+                                  ? ` (Selisih ${m.kkm - (cell?.nilai_akhir ?? 0)} poin dari KKM)`
+                                  : ''
+                              }${
+                                hasRemidiNote
+                                  ? ` (Murni ${cell?.nilai_akhir_murni ?? '—'} · Remidi ${cell?.nilai_remidi} → ${cell?.nilai_akhir ?? '—'})`
+                                  : ''
                               }`}
                             >
                               {isEmpty ? '—' : cell?.nilai_akhir}
-                              {isCellBelowKkm ? '*' : ''}
+                              {isCellBelowKkm ? '*' : isTuntasRemidi ? 'ᴿ' : ''}
                             </button>
                           </td>
                         );
@@ -613,6 +742,14 @@ export function LegerRemidiView({
                               <span className="mx-1.5" aria-hidden="true">·</span>
                               <span className="font-mono tabular-nums">
                                 {examCode} {item.sas ?? '—'} / RT {item.rt ?? '—'} / RPH {item.rph ?? '—'}
+                              </span>
+                            </>
+                          )}
+                          {item.nilai_remidi !== null && item.nilai_remidi !== undefined && (
+                            <>
+                              <span className="mx-1.5" aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums text-slate-600">
+                                Murni {item.nilai_akhir_murni ?? '—'} · Remidi {item.nilai_remidi}
                               </span>
                             </>
                           )}
@@ -733,15 +870,55 @@ export function LegerRemidiView({
                 )}
               </div>
 
+              {modalPreview.showRemidi && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-700">
+                      Nilai Remidi (Mentok KKM {selectedCell.mapel.kkm})
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Nilai murni tetap terjaga ({modalPreview.murni ?? '—'})
+                    </div>
+                  </div>
+                  {canEditSelectedCellRemidi ? (
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={editRemidi}
+                      onChange={(e) => setEditRemidi(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                      placeholder="0–100"
+                      className="w-24 min-h-[38px] text-center font-mono font-bold text-sm sm:text-base bg-white border border-teal-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-700"
+                    />
+                  ) : (
+                    <div className="font-mono font-bold text-base sm:text-lg text-slate-900 tabular-nums px-2">
+                      {selectedCell.cell.nilai_remidi ?? '—'}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center justify-between p-3 rounded-xl bg-slate-100 border border-slate-200 text-xs sm:text-sm">
-                <span className="text-slate-600 font-medium">Nilai Akhir</span>
+                <div>
+                  <span className="text-slate-600 font-medium">Nilai Akhir</span>
+                  {modalPreview.murni !== null &&
+                    modalPreview.final !== null &&
+                    modalPreview.final !== modalPreview.murni && (
+                      <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                        Nilai Murni: {modalPreview.murni}
+                      </div>
+                    )}
+                </div>
                 {(() => {
-                  const modalStatus = getNilaiAkhirStatus(
-                    selectedCell.cell.nilai_akhir,
-                    selectedCell.mapel.kkm
-                  );
+                  const previewVal = modalPreview.final;
+                  const modalStatus = getNilaiAkhirStatus(previewVal, selectedCell.mapel.kkm);
                   const isModalNear = modalStatus === 'dekat_kkm';
                   const isModalRemidi = modalStatus === 'remidi';
+                  const isModalTuntasRemidi = Boolean(
+                    modalPreview.murni !== null &&
+                      modalPreview.murni < selectedCell.mapel.kkm &&
+                      previewVal !== null &&
+                      previewVal >= selectedCell.mapel.kkm
+                  );
                   return (
                     <div className="flex items-center gap-2 font-mono tabular-nums">
                       <span
@@ -750,17 +927,23 @@ export function LegerRemidiView({
                             ? 'text-blue-700'
                             : isModalRemidi
                               ? 'text-red-700'
-                              : 'text-slate-900'
+                              : isModalTuntasRemidi
+                                ? 'text-emerald-700'
+                                : 'text-slate-900'
                         }`}
                       >
-                        {selectedCell.cell.nilai_akhir ?? '—'}
+                        {previewVal ?? '—'}
                       </span>
-                      {isModalNear ? (
+                      {isModalNear && previewVal !== null ? (
                         <span className="font-sans text-xs font-semibold text-blue-700">
-                          · Dekat KKM (-{selectedCell.mapel.kkm - (selectedCell.cell.nilai_akhir ?? 0)})
+                          · Dekat KKM (-{selectedCell.mapel.kkm - previewVal})
                         </span>
                       ) : isModalRemidi ? (
                         <span className="font-sans text-xs font-semibold text-red-700">· Remidi</span>
+                      ) : isModalTuntasRemidi ? (
+                        <span className="font-sans text-xs font-semibold text-emerald-700">
+                          · Tuntas (Remidi)
+                        </span>
                       ) : null}
                     </div>
                   );
@@ -773,7 +956,9 @@ export function LegerRemidiView({
                 </p>
               )}
 
-              {(leger?.can_edit_sas || canEditSelectedCellRtRph) ? (
+              {(leger?.can_edit_sas ||
+                canEditSelectedCellRtRph ||
+                (canEditSelectedCellRemidi && modalPreview.showRemidi)) ? (
                 <button
                   type="submit"
                   disabled={savingCell}

@@ -6,6 +6,7 @@ export type PermissionKey =
   | 'nilai.edit_own'
   | 'nilai.edit_asas'
   | 'nilai.edit_wali_all'
+  | 'nilai.edit_remidi'
   | 'nilai.bypass_deadline'
   | 'wa.reminder_kelas'
   | 'wa.share_rekap_image'
@@ -178,6 +179,7 @@ export interface TeachingAssignmentCard {
   guru_nama?: string;
   is_own_subject: boolean;
   can_edit: boolean;
+  can_edit_remidi?: boolean;
   edit_reason?: string;
   tp_count?: number;
   capaian_terisi?: number;
@@ -191,8 +193,12 @@ export interface GradeRow {
   sas: number | null;
   rt: number | null;
   rph: number | null;
+  nilai_remidi: number | null;
+  nilai_akhir_murni: number | null;
   nilai_akhir: number | null;
   remidi: boolean;
+  perlu_remidi: boolean;
+  tuntas_remidi: boolean;
   input_lengkap: boolean;
   diubah_pada: string | null;
 }
@@ -201,10 +207,15 @@ export interface LegerCell {
   sas: number | null;
   rt: number | null;
   rph: number | null;
+  nilai_remidi?: number | null;
+  nilai_akhir_murni?: number | null;
   nilai_akhir: number | null;
   remidi: boolean;
+  perlu_remidi?: boolean;
+  tuntas_remidi?: boolean;
   input_lengkap: boolean;
   can_edit_rt_rph?: boolean;
+  can_edit_remidi?: boolean;
   hidden?: boolean;
 }
 
@@ -227,6 +238,7 @@ export interface LegerResponse {
   can_edit_sas: boolean;
   editable_mapel_ids: string[];
   accessible_kelas: KelasItem[];
+  remidi_migration_required?: boolean;
 }
 
 export interface CompletenessCell {
@@ -264,6 +276,8 @@ export interface RemidiItem {
   sas: number | null;
   rt: number | null;
   rph: number | null;
+  nilai_remidi?: number | null;
+  nilai_akhir_murni?: number | null;
   nilai_akhir: number;
 }
 
@@ -548,6 +562,8 @@ export interface RaporCetakNilaiItem {
   sas: number | null;
   rt: number | null;
   rph: number | null;
+  nilai_remidi?: number | null;
+  nilai_akhir_murni?: number | null;
   nilai_akhir: number | null;
   remidi: boolean;
 }

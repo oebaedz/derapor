@@ -20,6 +20,50 @@ export function computeNilaiAkhir(
   return null;
 }
 
+export function computeEffectiveNilaiAkhir(
+  nilaiMurni: number | null,
+  nilaiRemidi: number | null | undefined,
+  kkm: number
+): number | null {
+  if (nilaiMurni === null || nilaiMurni === undefined) {
+    return null;
+  }
+  if (nilaiMurni >= kkm) {
+    return nilaiMurni;
+  }
+  if (nilaiRemidi === null || nilaiRemidi === undefined) {
+    return nilaiMurni;
+  }
+  return Math.min(kkm, Math.max(nilaiMurni, nilaiRemidi));
+}
+
+export function computeNilaiBundle(params: {
+  sas: number | null;
+  rt: number | null;
+  rph: number | null;
+  nilaiRemidi: number | null | undefined;
+  hanyaSas: boolean;
+  kkm: number;
+}) {
+  const {sas, rt, rph, hanyaSas, kkm} = params;
+  const nilaiRemidi =
+    params.nilaiRemidi !== null && params.nilaiRemidi !== undefined ? params.nilaiRemidi : null;
+  const nilaiAkhirMurni = computeNilaiAkhir(sas, rt, rph, hanyaSas);
+  const nilaiAkhir = computeEffectiveNilaiAkhir(nilaiAkhirMurni, nilaiRemidi, kkm);
+  const perluRemidi = nilaiAkhirMurni !== null && nilaiAkhirMurni < kkm;
+  const remidi = isRemidi(nilaiAkhir, kkm);
+  const tuntasRemidi = perluRemidi && !remidi && nilaiAkhir !== null;
+  return {
+    nilai_akhir_murni: nilaiAkhirMurni,
+    nilai_remidi: nilaiRemidi,
+    nilai_akhir: nilaiAkhir,
+    remidi,
+    perlu_remidi: perluRemidi,
+    tuntas_remidi: tuntasRemidi,
+    input_lengkap: isInputLengkap(sas, rt, rph, hanyaSas),
+  };
+}
+
 export function isInputLengkap(
   sas: number | null,
   rt: number | null,

@@ -1,9 +1,22 @@
-import {AlertCircle, ArrowLeft, CalendarClock, Check, Loader2, Lock, Search} from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  CalendarClock,
+  Check,
+  Loader2,
+  Lock,
+  Search,
+} from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache, setApiCache} from '../lib/api';
 import {getMapelDeadlineStatus} from '../lib/deadline';
 import {getExamShortCode} from '../lib/examLabel';
-import {getNilaiAkhirStatus} from '../lib/scoreStatus';
+import {
+  computeClientEffectiveNilaiAkhir,
+  computeClientNilaiAkhir,
+  getNilaiAkhirStatus,
+} from '../lib/scoreStatus';
 import {readNavViewState, writeViewState} from '../lib/viewStateCache';
 import type {GradeRow, MapelItem, PengaturanData} from '../types';
 import {CapaianKompetensiPanel} from './CapaianKompetensiPanel';
@@ -21,19 +34,8 @@ interface Props {
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 type GradeTabMode = 'nilai' | 'capaian';
-
-function computeClientNilaiAkhir(
-  sas: number | null,
-  rt: number | null,
-  rph: number | null,
-  hanyaSas: boolean
-): number | null {
-  if (hanyaSas) return sas;
-  if (sas !== null && rt !== null && rph !== null) {
-    return Math.round((sas + rt + rph) / 3);
-  }
-  return null;
-}
+type GradeField = 'sas' | 'rt' | 'rph' | 'nilai_remidi';
+type GradeDraftEntry = {sas: string; rt: string; rph: string; nilai_remidi: string};
 
 export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack, onUnsavedChange}: Props) {
   const viewKey = `grade_input:${kelas}:${mapelId}`;
@@ -52,8 +54,11 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
   const [canEditRtRph, setCanEditRtRph] = useState(false);
   const [rtRphEditReason, setRtRphEditReason] = useState('');
   const [canEditSas, setCanEditSas] = useState(false);
+  const [canEditRemidi, setCanEditRemidi] = useState(false);
+  const [remidiEditReason, setRemidiEditReason] = useState('');
+  const [remidiMigrationRequired, setRemidiMigrationRequired] = useState(false);
   const [rows, setRows] = useState<GradeRow[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, {sas: string; rt: string; rph: string}>>({});
+  const [drafts, setDrafts] = useState<Record<string, GradeDraftEntry>>({});
   const [cellStatus, setCellStatus] = useState<Record<string, SaveStatus>>({});
   const [cellErrors, setCellErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -80,7 +85,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
 
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const rowsRef = useRef<GradeRow[]>([]);
-  const draftsRef = useRef<Record<string, {sas: string; rt: string; rph: string}>>({});
+  const draftsRef = useRef<Record<string, GradeDraftEntry>>({});
   const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const inFlightSavesRef = useRef<Set<Promise<void>>>(new Set());
 
@@ -105,27 +110,32 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
 
   useEffect(() => {
     let active = true;
-    const applyResponse = (
-      res: {
-        kelas: string;
-        mapel: MapelItem;
-        pengaturan: PengaturanData;
-        can_edit_rt_rph: boolean;
-        rt_rph_edit_reason?: string;
-        can_edit_sas: boolean;
-        rows: GradeRow[];
-      },
-      preserveDirtyDrafts: boolean
-    ) => {
+    type NilaiResp = {
+      kelas: string;
+      mapel: MapelItem;
+      pengaturan: PengaturanData;
+      can_edit_rt_rph: boolean;
+      rt_rph_edit_reason?: string;
+      can_edit_sas: boolean;
+      can_edit_remidi?: boolean;
+      remidi_edit_reason?: string;
+      remidi_migration_required?: boolean;
+      rows: GradeRow[];
+    };
+
+    const applyResponse = (res: NilaiResp, preserveDirtyDrafts: boolean) => {
       setMapel(res.mapel);
       setPengaturan(res.pengaturan);
       setCanEditRtRph(res.can_edit_rt_rph);
       setRtRphEditReason(res.rt_rph_edit_reason || '');
       setCanEditSas(res.can_edit_sas);
+      setCanEditRemidi(Boolean(res.can_edit_remidi));
+      setRemidiEditReason(res.remidi_edit_reason || '');
+      setRemidiMigrationRequired(Boolean(res.remidi_migration_required));
       const prevRowsById = new Map(rowsRef.current.map((r) => [r.siswa_id, r]));
       rowsRef.current = res.rows;
       setRows(res.rows);
-      const nextDrafts: Record<string, {sas: string; rt: string; rph: string}> = {};
+      const nextDrafts: Record<string, GradeDraftEntry> = {};
       for (const r of res.rows) {
         const existingDraft = draftsRef.current[r.siswa_id];
         const prevRow = prevRowsById.get(r.siswa_id);
@@ -135,27 +145,20 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
           prevRow &&
           (existingDraft.sas !== (prevRow.sas !== null ? String(prevRow.sas) : '') ||
             existingDraft.rt !== (prevRow.rt !== null ? String(prevRow.rt) : '') ||
-            existingDraft.rph !== (prevRow.rph !== null ? String(prevRow.rph) : ''));
+            existingDraft.rph !== (prevRow.rph !== null ? String(prevRow.rph) : '') ||
+            existingDraft.nilai_remidi !==
+              (prevRow.nilai_remidi !== null ? String(prevRow.nilai_remidi) : ''));
         nextDrafts[r.siswa_id] = isDirty
           ? existingDraft
           : {
               sas: r.sas !== null ? String(r.sas) : '',
               rt: r.rt !== null ? String(r.rt) : '',
               rph: r.rph !== null ? String(r.rph) : '',
+              nilai_remidi: r.nilai_remidi !== null ? String(r.nilai_remidi) : '',
             };
       }
       draftsRef.current = nextDrafts;
       setDrafts(nextDrafts);
-    };
-
-    type NilaiResp = {
-      kelas: string;
-      mapel: MapelItem;
-      pengaturan: PengaturanData;
-      can_edit_rt_rph: boolean;
-      rt_rph_edit_reason?: string;
-      can_edit_sas: boolean;
-      rows: GradeRow[];
     };
 
     const cached = getApiCache<NilaiResp>(nilaiUrl);
@@ -197,7 +200,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
     return rows.filter((r) => {
       if (q && !r.nama.toLowerCase().includes(q)) return false;
       if (filterMode === 'kosong' && r.input_lengkap) return false;
-      if (filterMode === 'remidi' && !r.remidi) return false;
+      if (filterMode === 'remidi' && !r.remidi && !r.perlu_remidi) return false;
       return true;
     });
   }, [rows, search, filterMode]);
@@ -206,7 +209,9 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
     const total = rows.length;
     const lengkap = rows.filter((r) => r.input_lengkap).length;
     const remidi = rows.filter((r) => r.remidi).length;
-    return {total, lengkap, remidi};
+    const tuntasRemidi = rows.filter((r) => r.tuntas_remidi).length;
+    const perluRemidi = rows.filter((r) => r.perlu_remidi).length;
+    return {total, lengkap, remidi, tuntasRemidi, perluRemidi};
   }, [rows]);
 
   const parseDraftNum = (raw: string): {valid: boolean; value: number | null} => {
@@ -218,7 +223,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
     return {valid: true, value: num};
   };
 
-  const commitField = async (siswaId: string, field: 'sas' | 'rt' | 'rph', rawValue: string) => {
+  const commitField = async (siswaId: string, field: GradeField, rawValue: string) => {
     if (!mapel) return;
     const key = `${siswaId}:${field}`;
     if (saveTimersRef.current[key]) {
@@ -268,6 +273,9 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
               can_edit_rt_rph: canEditRtRph,
               rt_rph_edit_reason: rtRphEditReason,
               can_edit_sas: canEditSas,
+              can_edit_remidi: canEditRemidi,
+              remidi_edit_reason: remidiEditReason,
+              remidi_migration_required: remidiMigrationRequired,
               rows: next,
             });
           }
@@ -296,10 +304,10 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
     }
   };
 
-  const handleFieldChange = (siswaId: string, field: 'sas' | 'rt' | 'rph', rawInput: string) => {
+  const handleFieldChange = (siswaId: string, field: GradeField, rawInput: string) => {
     const cleaned = rawInput.replace(/[^\d]/g, '').slice(0, 3);
-    const nextEntry = {
-      ...(draftsRef.current[siswaId] || {sas: '', rt: '', rph: ''}),
+    const nextEntry: GradeDraftEntry = {
+      ...(draftsRef.current[siswaId] || {sas: '', rt: '', rph: '', nilai_remidi: ''}),
       [field]: cleaned,
     };
     draftsRef.current = {
@@ -309,7 +317,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
     setDrafts((prev) => ({
       ...prev,
       [siswaId]: {
-        ...(prev[siswaId] || {sas: '', rt: '', rph: ''}),
+        ...(prev[siswaId] || {sas: '', rt: '', rph: '', nilai_remidi: ''}),
         [field]: cleaned,
       },
     }));
@@ -357,10 +365,14 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
     for (const row of rowsRef.current) {
       const draft = draftsRef.current[row.siswa_id];
       if (!draft) continue;
-      const fields: Array<'sas' | 'rt' | 'rph'> = ['sas', 'rt', 'rph'];
+      const fields: GradeField[] = ['sas', 'rt', 'rph', 'nilai_remidi'];
       for (const field of fields) {
         const editable =
-          field === 'sas' ? canEditSas : canEditRtRph && !mapel?.hanya_sas;
+          field === 'sas'
+            ? canEditSas
+            : field === 'nilai_remidi'
+              ? canEditRemidi && (row.perlu_remidi || row.nilai_remidi !== null)
+              : canEditRtRph && !mapel?.hanya_sas;
         if (!editable) continue;
         const parsed = parseDraftNum(draft[field]);
         if (parsed.valid && parsed.value !== row[field]) {
@@ -399,14 +411,26 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
     void executeBack();
   };
 
-  const focusNextField = (rowIndex: number, currentField: 'rt' | 'rph') => {
+  const focusNextField = (
+    viewport: 'm' | 'd',
+    rowIndex: number,
+    currentField: 'rt' | 'rph' | 'nilai_remidi'
+  ) => {
     if (currentField === 'rt') {
-      const nextEl = inputRefs.current[`${filteredRows[rowIndex]?.siswa_id}:rph`];
+      const nextEl = inputRefs.current[`${viewport}:${filteredRows[rowIndex]?.siswa_id}:rph`];
       nextEl?.focus();
-    } else if (rowIndex + 1 < filteredRows.length) {
+    } else if (currentField === 'rph' && rowIndex + 1 < filteredRows.length) {
       const nextStudent = filteredRows[rowIndex + 1];
-      const nextEl = inputRefs.current[`${nextStudent.siswa_id}:rt`];
+      const nextEl = inputRefs.current[`${viewport}:${nextStudent.siswa_id}:rt`];
       nextEl?.focus();
+    } else if (currentField === 'nilai_remidi') {
+      for (let i = rowIndex + 1; i < filteredRows.length; i++) {
+        const candidate = inputRefs.current[`${viewport}:${filteredRows[i].siswa_id}:nilai_remidi`];
+        if (candidate && !candidate.disabled) {
+          candidate.focus();
+          break;
+        }
+      }
     }
   };
 
@@ -430,9 +454,16 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
         if (draft.rt !== (row.rt !== null ? String(row.rt) : '')) return true;
         if (draft.rph !== (row.rph !== null ? String(row.rph) : '')) return true;
       }
+      if (
+        canEditRemidi &&
+        (row.perlu_remidi || row.nilai_remidi !== null) &&
+        draft.nilai_remidi !== (row.nilai_remidi !== null ? String(row.nilai_remidi) : '')
+      ) {
+        return true;
+      }
     }
     return false;
-  }, [cellStatus, rows, drafts, canEditSas, canEditRtRph, mapel?.hanya_sas]);
+  }, [cellStatus, rows, drafts, canEditSas, canEditRtRph, canEditRemidi, mapel?.hanya_sas]);
 
   const showCapaianTab = Boolean(isAdmin || (pengaturan?.input_cp_tp_dibuka ?? true));
 
@@ -625,6 +656,14 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
               >
                 {stats.remidi} remidi
               </span>
+              {stats.tuntasRemidi > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums text-emerald-700 font-semibold">
+                    {stats.tuntasRemidi} tuntas remidi
+                  </span>
+                </>
+              )}
               {!mapel?.hanya_sas && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -641,12 +680,14 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
               <Lock className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {mapel?.hanya_sas
-                  ? `Mapel ini hanya memakai nilai ${examCode}${canEditSas ? ' (dapat diedit)' : ' (diimpor Admin)'}.`
+                  ? `Mapel ini hanya memakai nilai ${examCode}${canEditSas ? ' (dapat diedit)' : ' (diimpor Admin)'}${canEditRemidi ? ' · Nilai Remidi dapat diisi' : ''}.`
                   : rtRphEditReason
-                    ? `${rtRphEditReason}${canEditSas ? ` · Nilai ${examCode} masih dapat diedit.` : ''}`
+                    ? `${rtRphEditReason}${canEditSas ? ` · Nilai ${examCode} masih dapat diedit` : ''}${canEditRemidi ? ' · Nilai Remidi terbuka' : ''}`
                     : pengaturan && !pengaturan.input_dibuka
-                      ? 'Input nilai sudah ditutup — hanya baca.'
-                      : 'Mode baca saja.'}
+                      ? `Input nilai utama ditutup${canEditRemidi ? ' · Nilai Remidi tetap terbuka' : ' — hanya baca.'}`
+                      : canEditRemidi
+                        ? 'Nilai utama terkunci · Nilai Remidi terbuka.'
+                        : 'Mode baca saja.'}
               </span>
             </div>
           )}
@@ -699,6 +740,20 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
         </div>
       </div>
 
+      {remidiMigrationRequired && isAdmin && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-semibold">Kolom Nilai Remidi belum aktif di database:</span>{' '}
+            Jalankan migrasi{' '}
+            <code className="font-mono bg-amber-100 px-1 rounded">
+              supabase/migrations/20261217_nilai_remidi.sql
+            </code>{' '}
+            di SQL Editor Supabase agar kolom nilai remidi dapat disimpan permanen.
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-800">
           {error}
@@ -720,20 +775,38 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
           {/* Mobile-First Compact List (< md) */}
           <div className="md:hidden bg-white border border-slate-200 rounded-2xl divide-y divide-slate-200">
             {filteredRows.map((row, idx) => {
-              const draft = drafts[row.siswa_id] || {sas: '', rt: '', rph: ''};
+              const draft = drafts[row.siswa_id] || {sas: '', rt: '', rph: '', nilai_remidi: ''};
               const dSas = parseDraftNum(draft.sas);
               const dRt = parseDraftNum(draft.rt);
               const dRph = parseDraftNum(draft.rph);
-              const previewFinal =
+              const dRemidi = parseDraftNum(draft.nilai_remidi);
+              const previewMurni =
                 mapel && dSas.valid && dRt.valid && dRph.valid
                   ? computeClientNilaiAkhir(dSas.value, dRt.value, dRph.value, mapel.hanya_sas)
-                  : row.nilai_akhir;
+                  : row.nilai_akhir_murni;
+              const previewRemidi = dRemidi.valid ? dRemidi.value : row.nilai_remidi;
+              const previewFinal = mapel
+                ? computeClientEffectiveNilaiAkhir(previewMurni, previewRemidi, mapel.kkm)
+                : row.nilai_akhir;
               const previewStatus = mapel
                 ? getNilaiAkhirStatus(previewFinal, mapel.kkm)
                 : 'empty';
               const isRowNearKkm = previewStatus === 'dekat_kkm';
               const isRowFarRemidi = previewStatus === 'remidi';
-              const isRowRemidi = isRowNearKkm || isRowFarRemidi;
+              const isRowStillRemidi = isRowNearKkm || isRowFarRemidi;
+              const isRowTuntasRemidi = Boolean(
+                mapel &&
+                  previewMurni !== null &&
+                  previewMurni < mapel.kkm &&
+                  previewFinal !== null &&
+                  previewFinal >= mapel.kkm
+              );
+              const showRemidiField = Boolean(
+                mapel &&
+                  ((previewMurni !== null && previewMurni < mapel.kkm) ||
+                    row.nilai_remidi !== null ||
+                    draft.nilai_remidi !== '')
+              );
 
               return (
                 <div
@@ -743,7 +816,9 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       ? 'bg-blue-50/45'
                       : isRowFarRemidi
                         ? 'bg-red-50/40'
-                        : 'bg-white'
+                        : isRowTuntasRemidi
+                          ? 'bg-emerald-50/35'
+                          : 'bg-white'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2.5">
@@ -756,9 +831,15 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                           {row.nama}
                         </span>
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
                         <span>{examCode}: {row.sas !== null ? row.sas : '—'}</span>
-                        {isRowRemidi && mapel && previewFinal !== null && (
+                        {previewMurni !== null && previewFinal !== previewMurni && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>Murni: {previewMurni}</span>
+                          </>
+                        )}
+                        {isRowStillRemidi && mapel && previewFinal !== null ? (
                           <>
                             <span aria-hidden="true">·</span>
                             <span
@@ -771,7 +852,14 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                                 : 'Remidi'}
                             </span>
                           </>
-                        )}
+                        ) : isRowTuntasRemidi ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-sans font-semibold text-emerald-700">
+                              Tuntas (Remidi)
+                            </span>
+                          </>
+                        ) : null}
                       </div>
                     </div>
 
@@ -783,9 +871,11 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                             ? 'text-blue-700'
                             : isRowFarRemidi
                               ? 'text-red-700'
-                              : previewFinal !== null
-                                ? 'text-slate-900'
-                                : 'text-slate-300'
+                              : isRowTuntasRemidi
+                                ? 'text-emerald-700'
+                                : previewFinal !== null
+                                  ? 'text-slate-900'
+                                  : 'text-slate-300'
                         }`}
                       >
                         {previewFinal !== null ? previewFinal : '—'}
@@ -801,7 +891,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                         </label>
                         <input
                           ref={(el) => {
-                            inputRefs.current[`${row.siswa_id}:rt`] = el;
+                            inputRefs.current[`m:${row.siswa_id}:rt`] = el;
                           }}
                           type="text"
                           inputMode="numeric"
@@ -814,7 +904,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               void commitField(row.siswa_id, 'rt', draft.rt);
-                              focusNextField(idx, 'rt');
+                              focusNextField('m', idx, 'rt');
                             }
                           }}
                           placeholder="0–100"
@@ -839,7 +929,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                         </label>
                         <input
                           ref={(el) => {
-                            inputRefs.current[`${row.siswa_id}:rph`] = el;
+                            inputRefs.current[`m:${row.siswa_id}:rph`] = el;
                           }}
                           type="text"
                           inputMode="numeric"
@@ -852,7 +942,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               void commitField(row.siswa_id, 'rph', draft.rph);
-                              focusNextField(idx, 'rph');
+                              focusNextField('m', idx, 'rph');
                             }
                           }}
                           placeholder="0–100"
@@ -890,6 +980,62 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       </div>
                     )
                   )}
+
+                  {showRemidiField && mapel && (
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-[10px] font-medium text-slate-600 leading-tight">
+                          Nilai Remidi (Mentok KKM {mapel.kkm})
+                        </label>
+                        {previewMurni !== null && (
+                          <span className="text-[10px] font-mono text-slate-500 tabular-nums">
+                            Murni: {previewMurni}
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        ref={(el) => {
+                          inputRefs.current[`m:${row.siswa_id}:nilai_remidi`] = el;
+                        }}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        disabled={!canEditRemidi}
+                        value={draft.nilai_remidi}
+                        onChange={(e) =>
+                          handleFieldChange(row.siswa_id, 'nilai_remidi', e.target.value)
+                        }
+                        onBlur={(e) =>
+                          void commitField(row.siswa_id, 'nilai_remidi', e.target.value)
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void commitField(row.siswa_id, 'nilai_remidi', draft.nilai_remidi);
+                            focusNextField('m', idx, 'nilai_remidi');
+                          }
+                        }}
+                        placeholder="0–100"
+                        className={`w-full min-h-[40px] px-3 rounded-xl border text-center font-mono text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-700 ${
+                          cellStatus[`${row.siswa_id}:nilai_remidi`] === 'error'
+                            ? 'border-red-500 bg-red-50 text-red-900'
+                            : canEditRemidi
+                              ? 'border-teal-300 bg-white text-slate-900'
+                              : 'border-slate-200 bg-slate-100 text-slate-500'
+                        }`}
+                      />
+                      {previewRemidi !== null && previewRemidi > mapel.kkm && (
+                        <p className="mt-1 text-[10px] text-emerald-700">
+                          Nilai di atas KKM otomatis dibatasi menjadi {mapel.kkm}.
+                        </p>
+                      )}
+                      {cellErrors[`${row.siswa_id}:nilai_remidi`] && (
+                        <p className="mt-1 text-[10px] text-red-700">
+                          {cellErrors[`${row.siswa_id}:nilai_remidi`]}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -902,21 +1048,21 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                   <th className="py-3 px-4 w-12">No</th>
                   <th className="py-3 px-4">Nama Siswa</th>
-                  <th className="py-3 px-4 text-center w-32">
+                  <th className="py-3 px-4 text-center w-28">
                     <div>{examCode}</div>
                     {pengaturan?.judul_sumatif && (
-                      <div className="text-[10px] font-normal text-slate-400 truncate max-w-[110px] mx-auto">
+                      <div className="text-[10px] font-normal text-slate-400 truncate max-w-[100px] mx-auto">
                         {pengaturan.judul_sumatif}
                       </div>
                     )}
                   </th>
                   {!mapel?.hanya_sas && (
                     <>
-                      <th className="py-3 px-4 text-center w-40">
+                      <th className="py-3 px-3 text-center w-36">
                         <div>RT</div>
                         <div className="text-[10px] font-normal text-slate-400">Rata-rata Tugas</div>
                       </th>
-                      <th className="py-3 px-4 text-center w-44">
+                      <th className="py-3 px-3 text-center w-40">
                         <div>RPH</div>
                         <div className="text-[10px] font-normal text-slate-400">
                           Rata-rata Penilaian Harian
@@ -924,25 +1070,49 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       </th>
                     </>
                   )}
-                  <th className="py-3 px-4 text-center w-28">Nilai Akhir</th>
-                  <th className="py-3 px-4 w-32">Status</th>
+                  <th className="py-3 px-3 text-center w-32">
+                    <div>Remidi</div>
+                    <div className="text-[10px] font-normal text-slate-400">
+                      Mentok KKM {mapel?.kkm ?? ''}
+                    </div>
+                  </th>
+                  <th className="py-3 px-3 text-center w-28">Nilai Akhir</th>
+                  <th className="py-3 px-4 w-36">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredRows.map((row, idx) => {
-                  const draft = drafts[row.siswa_id] || {sas: '', rt: '', rph: ''};
+                  const draft = drafts[row.siswa_id] || {sas: '', rt: '', rph: '', nilai_remidi: ''};
                   const dSas = parseDraftNum(draft.sas);
                   const dRt = parseDraftNum(draft.rt);
                   const dRph = parseDraftNum(draft.rph);
-                  const previewFinal =
+                  const dRemidi = parseDraftNum(draft.nilai_remidi);
+                  const previewMurni =
                     mapel && dSas.valid && dRt.valid && dRph.valid
                       ? computeClientNilaiAkhir(dSas.value, dRt.value, dRph.value, mapel.hanya_sas)
-                      : row.nilai_akhir;
+                      : row.nilai_akhir_murni;
+                  const previewRemidi = dRemidi.valid ? dRemidi.value : row.nilai_remidi;
+                  const previewFinal = mapel
+                    ? computeClientEffectiveNilaiAkhir(previewMurni, previewRemidi, mapel.kkm)
+                    : row.nilai_akhir;
                   const previewStatus = mapel
                     ? getNilaiAkhirStatus(previewFinal, mapel.kkm)
                     : 'empty';
                   const isRowNearKkm = previewStatus === 'dekat_kkm';
                   const isRowFarRemidi = previewStatus === 'remidi';
+                  const isRowTuntasRemidi = Boolean(
+                    mapel &&
+                      previewMurni !== null &&
+                      previewMurni < mapel.kkm &&
+                      previewFinal !== null &&
+                      previewFinal >= mapel.kkm
+                  );
+                  const showRemidiField = Boolean(
+                    mapel &&
+                      ((previewMurni !== null && previewMurni < mapel.kkm) ||
+                        row.nilai_remidi !== null ||
+                        draft.nilai_remidi !== '')
+                  );
 
                   return (
                     <tr
@@ -952,7 +1122,9 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                           ? 'bg-blue-50/40'
                           : isRowFarRemidi
                             ? 'bg-red-50/35'
-                            : ''
+                            : isRowTuntasRemidi
+                              ? 'bg-emerald-50/30'
+                              : ''
                       }`}
                     >
                       <td className="py-2.5 px-4 font-mono text-xs text-slate-500 tabular-nums">
@@ -977,8 +1149,11 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       </td>
                       {!mapel?.hanya_sas && (
                         <>
-                          <td className="py-2.5 px-4 text-center">
+                          <td className="py-2.5 px-3 text-center">
                             <input
+                              ref={(el) => {
+                                inputRefs.current[`d:${row.siswa_id}:rt`] = el;
+                              }}
                               type="text"
                               inputMode="numeric"
                               disabled={!canEditRtRph}
@@ -991,6 +1166,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
                                   void commitField(row.siswa_id, 'rt', draft.rt);
+                                  focusNextField('d', idx, 'rt');
                                 }
                               }}
                               placeholder="—"
@@ -1003,8 +1179,11 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                               }`}
                             />
                           </td>
-                          <td className="py-2.5 px-4 text-center">
+                          <td className="py-2.5 px-3 text-center">
                             <input
+                              ref={(el) => {
+                                inputRefs.current[`d:${row.siswa_id}:rph`] = el;
+                              }}
                               type="text"
                               inputMode="numeric"
                               disabled={!canEditRtRph}
@@ -1017,6 +1196,7 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
                                   void commitField(row.siswa_id, 'rph', draft.rph);
+                                  focusNextField('d', idx, 'rph');
                                 }
                               }}
                               placeholder="—"
@@ -1031,20 +1211,72 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                           </td>
                         </>
                       )}
-                      <td className="py-2.5 px-4 text-center">
-                        <span
-                          className={`font-mono text-base font-bold tabular-nums ${
-                            isRowNearKkm
-                              ? 'text-blue-700'
-                              : isRowFarRemidi
-                                ? 'text-red-700'
-                                : previewFinal !== null
-                                  ? 'text-slate-900'
-                                  : 'text-slate-300'
-                          }`}
-                        >
-                          {previewFinal !== null ? previewFinal : '—'}
-                        </span>
+                      <td className="py-2.5 px-3 text-center">
+                        {showRemidiField && mapel ? (
+                          <div className="inline-flex flex-col items-center">
+                            <input
+                              ref={(el) => {
+                                inputRefs.current[`d:${row.siswa_id}:nilai_remidi`] = el;
+                              }}
+                              type="text"
+                              inputMode="numeric"
+                              disabled={!canEditRemidi}
+                              value={draft.nilai_remidi}
+                              onChange={(e) =>
+                                handleFieldChange(row.siswa_id, 'nilai_remidi', e.target.value)
+                              }
+                              onBlur={(e) =>
+                                void commitField(row.siswa_id, 'nilai_remidi', e.target.value)
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void commitField(row.siswa_id, 'nilai_remidi', draft.nilai_remidi);
+                                  focusNextField('d', idx, 'nilai_remidi');
+                                }
+                              }}
+                              placeholder="—"
+                              className={`w-24 min-h-[38px] px-2 rounded-lg border text-center font-mono font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-700 ${
+                                cellStatus[`${row.siswa_id}:nilai_remidi`] === 'error'
+                                  ? 'border-red-500 bg-red-50'
+                                  : canEditRemidi
+                                    ? 'border-teal-300 bg-white'
+                                    : 'border-slate-200 bg-slate-100 text-slate-500'
+                              }`}
+                            />
+                            {previewRemidi !== null && previewRemidi > mapel.kkm && (
+                              <span className="mt-0.5 text-[10px] font-medium text-emerald-700">
+                                Mentok {mapel.kkm}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="font-mono text-xs text-slate-300">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <div className="inline-flex flex-col items-center">
+                          <span
+                            className={`font-mono text-base font-bold tabular-nums ${
+                              isRowNearKkm
+                                ? 'text-blue-700'
+                                : isRowFarRemidi
+                                  ? 'text-red-700'
+                                  : isRowTuntasRemidi
+                                    ? 'text-emerald-700'
+                                    : previewFinal !== null
+                                      ? 'text-slate-900'
+                                      : 'text-slate-300'
+                            }`}
+                          >
+                            {previewFinal !== null ? previewFinal : '—'}
+                          </span>
+                          {previewMurni !== null && previewFinal !== previewMurni && (
+                            <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                              Murni {previewMurni}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 px-4 text-xs">
                         {isRowNearKkm && mapel && previewFinal !== null ? (
@@ -1053,6 +1285,8 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                           </span>
                         ) : isRowFarRemidi ? (
                           <span className="font-semibold text-red-700">Remidi</span>
+                        ) : isRowTuntasRemidi ? (
+                          <span className="font-semibold text-emerald-700">Tuntas (Remidi)</span>
                         ) : previewFinal !== null ? (
                           <span className="font-medium text-emerald-700">Tuntas</span>
                         ) : (

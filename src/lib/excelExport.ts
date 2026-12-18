@@ -43,7 +43,7 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
   const legerSheetName = isAllClasses ? 'Leger Semua Kelas' : `Leger ${leger.kelas}`.slice(0, 31);
   XLSX.utils.book_append_sheet(wb, wsLeger, legerSheetName);
 
-  // Sheet 2: Rincian Ujian / RT / RPH
+  // Sheet 2: Rincian Ujian / RT / RPH / Remidi
   const detailHeaders = [
     'No',
     'Kelas',
@@ -52,6 +52,8 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
     examCode,
     'RT',
     'RPH',
+    'Nilai Murni',
+    'Nilai Remidi',
     'Nilai Akhir',
     'KKM',
     'Keterangan',
@@ -70,7 +72,9 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
             ? 'Dekat KKM (1-3 poin)'
             : status === 'remidi'
               ? 'Remidi'
-              : 'Tuntas';
+              : c?.tuntas_remidi
+                ? 'Tuntas (Remidi)'
+                : 'Tuntas';
       detailRows.push([
         rowCounter++,
         st.kelas,
@@ -79,6 +83,8 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
         c?.sas ?? '',
         m.hanya_sas ? '-' : (c?.rt ?? ''),
         m.hanya_sas ? '-' : (c?.rph ?? ''),
+        c?.nilai_akhir_murni ?? c?.nilai_akhir ?? '',
+        c?.nilai_remidi ?? '',
         c?.nilai_akhir ?? '',
         m.kkm,
         ket,
@@ -96,6 +102,8 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
     'Kelas',
     'Nama Siswa',
     'Mata Pelajaran',
+    'Nilai Murni',
+    'Nilai Remidi',
     'Nilai Akhir',
     'KKM',
     'Status',
@@ -109,6 +117,8 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
       r.kelas,
       r.siswa_nama,
       r.mapel_nama,
+      r.nilai_akhir_murni ?? r.nilai_akhir,
+      r.nilai_remidi ?? '',
       r.nilai_akhir,
       r.kkm,
       status === 'dekat_kkm' ? `Dekat KKM (-${diff})` : `Remidi (-${diff})`,

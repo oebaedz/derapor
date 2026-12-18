@@ -114,10 +114,13 @@ create table if not exists public.smf_nilai (
   sas integer check (sas is null or (sas >= 0 and sas <= 100)),
   rt integer check (rt is null or (rt >= 0 and rt <= 100)),
   rph integer check (rph is null or (rph >= 0 and rph <= 100)),
+  nilai_remidi integer check (nilai_remidi is null or (nilai_remidi >= 0 and nilai_remidi <= 100)),
   diubah_pada timestamptz not null default now(),
   diubah_oleh uuid references public.smf_profiles(id) on delete set null,
   unique (siswa_id, mapel_id)
 );
+
+alter table public.smf_nilai add column if not exists nilai_remidi integer check (nilai_remidi is null or (nilai_remidi >= 0 and nilai_remidi <= 100));
 
 -- 7. Tabel Pengaturan Global, Profil Sekolah & Pengaturan Cetak Rapor
 create table if not exists public.smf_pengaturan (
@@ -415,17 +418,88 @@ select
   n.sas,
   n.rt,
   n.rph,
+  n.nilai_remidi,
   case
     when m.hanya_sas then n.sas
     when n.sas is not null and n.rt is not null and n.rph is not null
       then round((n.sas + n.rt + n.rph) / 3.0)::integer
     else null
+  end as nilai_akhir_murni,
+  case
+    when (
+      case
+        when m.hanya_sas then n.sas
+        when n.sas is not null and n.rt is not null and n.rph is not null
+          then round((n.sas + n.rt + n.rph) / 3.0)::integer
+        else null
+      end
+    ) is null then null
+    when (
+      case
+        when m.hanya_sas then n.sas
+        when n.sas is not null and n.rt is not null and n.rph is not null
+          then round((n.sas + n.rt + n.rph) / 3.0)::integer
+        else null
+      end
+    ) >= m.kkm then (
+      case
+        when m.hanya_sas then n.sas
+        when n.sas is not null and n.rt is not null and n.rph is not null
+          then round((n.sas + n.rt + n.rph) / 3.0)::integer
+        else null
+      end
+    )
+    when n.nilai_remidi is null then (
+      case
+        when m.hanya_sas then n.sas
+        when n.sas is not null and n.rt is not null and n.rph is not null
+          then round((n.sas + n.rt + n.rph) / 3.0)::integer
+        else null
+      end
+    )
+    else least(
+      m.kkm,
+      greatest(
+        case
+          when m.hanya_sas then n.sas
+          when n.sas is not null and n.rt is not null and n.rph is not null
+            then round((n.sas + n.rt + n.rph) / 3.0)::integer
+          else null
+        end,
+        n.nilai_remidi
+      )
+    )
   end as nilai_akhir,
   case
-    when m.hanya_sas then (n.sas is not null and n.sas < m.kkm)
-    when n.sas is not null and n.rt is not null and n.rph is not null
-      then (round((n.sas + n.rt + n.rph) / 3.0)::integer < m.kkm)
-    else false
+    when (
+      case
+        when m.hanya_sas then n.sas
+        when n.sas is not null and n.rt is not null and n.rph is not null
+          then round((n.sas + n.rt + n.rph) / 3.0)::integer
+        else null
+      end
+    ) is null then false
+    when (
+      case
+        when m.hanya_sas then n.sas
+        when n.sas is not null and n.rt is not null and n.rph is not null
+          then round((n.sas + n.rt + n.rph) / 3.0)::integer
+        else null
+      end
+    ) >= m.kkm then false
+    when n.nilai_remidi is null then true
+    else least(
+      m.kkm,
+      greatest(
+        case
+          when m.hanya_sas then n.sas
+          when n.sas is not null and n.rt is not null and n.rph is not null
+            then round((n.sas + n.rt + n.rph) / 3.0)::integer
+          else null
+        end,
+        n.nilai_remidi
+      )
+    ) < m.kkm
   end as remidi,
   case
     when m.hanya_sas then (n.sas is not null)

@@ -29,3 +29,28 @@ export function isNearKkmScore(
 ): boolean {
   return getNilaiAkhirStatus(nilaiAkhir, kkm) === 'dekat_kkm';
 }
+
+export function computeClientNilaiAkhir(
+  sas: number | null,
+  rt: number | null,
+  rph: number | null,
+  hanyaSas: boolean
+): number | null {
+  if (hanyaSas) return sas;
+  if (sas !== null && rt !== null && rph !== null) {
+    return Math.round((sas + rt + rph) / 3);
+  }
+  return null;
+}
+
+export function computeClientEffectiveNilaiAkhir(
+  nilaiMurni: number | null,
+  nilaiRemidi: number | null | undefined,
+  kkm: number
+): number | null {
+  if (nilaiMurni === null || nilaiMurni === undefined) return null;
+  if (nilaiMurni >= kkm) return nilaiMurni;
+  if (nilaiRemidi === null || nilaiRemidi === undefined) return nilaiMurni;
+  return Math.min(kkm, Math.max(nilaiMurni, nilaiRemidi));
+}
+
