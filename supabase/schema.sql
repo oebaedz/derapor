@@ -126,6 +126,8 @@ alter table public.smf_nilai add column if not exists nilai_remidi integer check
 create table if not exists public.smf_pengaturan (
   id integer primary key default 1 check (id = 1),
   input_dibuka boolean not null default true,
+  input_remidi_dibuka boolean not null default true,
+  deadline_remidi text not null default '',
   input_cp_tp_dibuka boolean not null default true,
   menu_rapor_aktif boolean not null default false,
   template_massal_aktif boolean not null default false,
@@ -149,6 +151,8 @@ create table if not exists public.smf_pengaturan (
 );
 
 -- Tambah kolom pengaturan rapor pada instalasi database yang sudah ada
+alter table public.smf_pengaturan add column if not exists input_remidi_dibuka boolean not null default true;
+alter table public.smf_pengaturan add column if not exists deadline_remidi text not null default '';
 alter table public.smf_pengaturan add column if not exists input_cp_tp_dibuka boolean not null default true;
 alter table public.smf_pengaturan add column if not exists menu_rapor_aktif boolean not null default false;
 alter table public.smf_pengaturan add column if not exists template_massal_aktif boolean not null default false;
@@ -253,10 +257,28 @@ create table if not exists public.smf_mentor_kanvas (
   unique (mentor_id, program_kelas_id)
 );
 
--- 8d. Tabel Rapor — Ekstrakurikuler (Bagian E)
+-- 8d. Tabel Master Ekstrakurikuler & Pemetaan Pembina
+create table if not exists public.smf_ekskul (
+  id uuid primary key default gen_random_uuid(),
+  nama text not null unique,
+  urutan integer not null default 0,
+  aktif boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.smf_pembina_ekskul (
+  id uuid primary key default gen_random_uuid(),
+  pembina_id uuid not null references public.smf_profiles(id) on delete cascade,
+  ekskul_id uuid not null references public.smf_ekskul(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  unique (pembina_id, ekskul_id)
+);
+
+-- 8d-2. Tabel Rapor — Ekstrakurikuler (Bagian E)
 create table if not exists public.smf_rapor_ekskul (
   id uuid primary key default gen_random_uuid(),
   siswa_id uuid not null references public.smf_siswa(id) on delete cascade,
+  ekskul_id uuid references public.smf_ekskul(id) on delete set null,
   urutan integer not null default 1,
   nama_ekskul text not null,
   predikat text not null default '',
@@ -264,6 +286,9 @@ create table if not exists public.smf_rapor_ekskul (
   diubah_oleh uuid references public.smf_profiles(id) on delete set null,
   updated_at timestamptz not null default now()
 );
+
+alter table public.smf_rapor_ekskul
+  add column if not exists ekskul_id uuid references public.smf_ekskul(id) on delete set null;
 
 -- 8e. Tabel Rapor — Ketidakhadiran & Catatan Wali Kelas (Bagian F & G)
 create table if not exists public.smf_rapor_catatan (
@@ -382,8 +407,20 @@ create index if not exists idx_smf_mentor_kanvas_mentor
 create index if not exists idx_smf_mentor_kanvas_kelas
   on public.smf_mentor_kanvas (program_kelas_id);
 
+create index if not exists idx_smf_ekskul_aktif_urutan
+  on public.smf_ekskul (aktif, urutan, nama);
+
+create index if not exists idx_smf_pembina_ekskul_pembina
+  on public.smf_pembina_ekskul (pembina_id);
+
+create index if not exists idx_smf_pembina_ekskul_ekskul
+  on public.smf_pembina_ekskul (ekskul_id);
+
 create index if not exists idx_smf_rapor_ekskul_siswa
   on public.smf_rapor_ekskul (siswa_id, urutan);
+
+create index if not exists idx_smf_rapor_ekskul_ekskul_id
+  on public.smf_rapor_ekskul (ekskul_id);
 
 create index if not exists idx_smf_tp_kelas_mapel
   on public.smf_tujuan_pembelajaran (kelas, mapel_id, aktif, urutan);
@@ -685,5 +722,20 @@ alter table public.smf_activity_logs enable row level security;
 drop policy if exists "Service role full access smf_activity_logs" on public.smf_activity_logs;
 create policy "Service role full access smf_activity_logs"
   on public.smf_activity_logs for all
+  using (auth.role() = 'service_role')
+  with check (auth.role() = 'service_role');
+
+alter table public.smf_ekskul enable row level security;
+alter table public.smf_pembina_ekskul enable row level security;
+
+drop policy if exists "Service role full access smf_ekskul" on public.smf_ekskul;
+create policy "Service role full access smf_ekskul"
+  on public.smf_ekskul for all
+  using (auth.role() = 'service_role')
+  with check (auth.role() = 'service_role');
+
+drop policy if exists "Service role full access smf_pembina_ekskul" on public.smf_pembina_ekskul;
+create policy "Service role full access smf_pembina_ekskul"
+  on public.smf_pembina_ekskul for all
   using (auth.role() = 'service_role')
   with check (auth.role() = 'service_role');

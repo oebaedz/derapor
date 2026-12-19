@@ -1,6 +1,7 @@
 import type {
   ActivityLogItem,
   ActivityLogKategori,
+  EkskulItem,
   GuruMapelMapping,
   KelasItem,
   MapelItem,
@@ -139,6 +140,12 @@ export function normalizeWahaGroups(raw: unknown): WahaGroupItem[] {
 function normalizePengaturanRow(
   row?: (Partial<PengaturanData> & Record<string, unknown>) | null
 ): PengaturanData {
+  const hasRemidiSwitchColumn = Boolean(
+    row && Object.prototype.hasOwnProperty.call(row, 'input_remidi_dibuka')
+  );
+  const hasDeadlineRemidiColumn = Boolean(
+    row && Object.prototype.hasOwnProperty.call(row, 'deadline_remidi')
+  );
   const hasCpTpColumn = Boolean(
     row && Object.prototype.hasOwnProperty.call(row, 'input_cp_tp_dibuka')
   );
@@ -154,6 +161,10 @@ function normalizePengaturanRow(
   return {
     id: 1,
     input_dibuka: row?.input_dibuka ?? true,
+    input_remidi_dibuka: row?.input_remidi_dibuka ?? true,
+    remidi_switch_migration_required: Boolean(row && !hasRemidiSwitchColumn),
+    deadline_remidi: normalizeDeadlineInput(row?.deadline_remidi),
+    deadline_remidi_migration_required: Boolean(row && !hasDeadlineRemidiColumn),
     input_cp_tp_dibuka: row?.input_cp_tp_dibuka ?? true,
     cp_tp_migration_required: Boolean(row && !hasCpTpColumn),
     menu_rapor_aktif: row?.menu_rapor_aktif ?? false,
@@ -226,6 +237,16 @@ export async function dbUpdatePengaturan(updates: Partial<PengaturanData>): Prom
       if (error.message.toLowerCase().includes('akses_peran')) {
         throw new Error(
           'Kolom akses_peran belum ada di database. Silakan jalankan supabase/migrations/20261212_deadline_dan_akses.sql di Supabase SQL Editor.'
+        );
+      }
+      if (error.message.toLowerCase().includes('input_remidi_dibuka')) {
+        throw new Error(
+          'Kolom input_remidi_dibuka belum ada di database. Silakan jalankan supabase/migrations/20261218_saklar_remidi.sql di Supabase SQL Editor.'
+        );
+      }
+      if (error.message.toLowerCase().includes('deadline_remidi')) {
+        throw new Error(
+          'Kolom deadline_remidi belum ada di database. Silakan jalankan supabase/migrations/20261218_deadline_remidi.sql di Supabase SQL Editor.'
         );
       }
       if (error.message.toLowerCase().includes('input_cp_tp_dibuka')) {
@@ -1597,7 +1618,7 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
   }
   const supabase = requireSupabase();
   try {
-    const [pRes, progResRaw, eksRes, catResRaw] = await Promise.all([
+    const [pRes, progResRaw, eksResRaw, catResRaw] = await Promise.all([
       supabase
         .from(SB_TABLES.rapor_profil_lulusan)
         .select('id, siswa_id, dimensi_kode, predikat, deskripsi, updated_at')
@@ -1611,7 +1632,7 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
         .in('siswa_id', siswaIds),
       supabase
         .from(SB_TABLES.rapor_ekskul)
-        .select('id, siswa_id, urutan, nama_ekskul, predikat, keterangan, updated_at')
+        .select('id, siswa_id, ekskul_id, urutan, nama_ekskul, predikat, keterangan, updated_at')
         .in('siswa_id', siswaIds)
         .order('urutan', {ascending: true}),
       supabase
@@ -1628,6 +1649,15 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
         .from(SB_TABLES.rapor_program)
         .select('id, siswa_id, kategori, program, kelas_program, predikat, keterangan, updated_at')
         .in('siswa_id', siswaIds)) as unknown as typeof progResRaw;
+    }
+
+    let eksRes = eksResRaw;
+    if (eksRes.error && isMissingColumnError(eksRes.error.message)) {
+      eksRes = (await supabase
+        .from(SB_TABLES.rapor_ekskul)
+        .select('id, siswa_id, urutan, nama_ekskul, predikat, keterangan, updated_at')
+        .in('siswa_id', siswaIds)
+        .order('urutan', {ascending: true})) as unknown as typeof eksResRaw;
     }
 
     let catRes = catResRaw;
@@ -1696,7 +1726,7 @@ export async function dbSaveRaporSiswa(params: {
       keterangan: string;
     } | null;
   };
-  ekskul?: Array<{nama_ekskul: string; predikat: string; keterangan: string}>;
+  ekskul?: Array<{ekskul_id?: string | null; nama_ekskul: string; predikat: string; keterangan: string}>;
   catatan?: {
     sakit: number;
     izin: number;
@@ -1829,6 +1859,7 @@ export async function dbSaveRaporSiswa(params: {
 
     const validEkskul = params.ekskul
       .map((e) => ({
+        ekskul_id: e.ekskul_id ?? null,
         nama_ekskul: e.nama_ekskul.trim(),
         predikat: e.predikat.trim(),
         keterangan: e.keterangan.trim(),
@@ -1838,6 +1869,7 @@ export async function dbSaveRaporSiswa(params: {
     if (validEkskul.length > 0) {
       const insertRows = validEkskul.map((e, idx) => ({
         siswa_id: siswaId,
+        ekskul_id: e.ekskul_id,
         urutan: idx + 1,
         nama_ekskul: e.nama_ekskul,
         predikat: e.predikat,
@@ -1846,7 +1878,15 @@ export async function dbSaveRaporSiswa(params: {
         updated_at: nowIso,
       }));
       const {error: insErr} = await supabase.from(SB_TABLES.rapor_ekskul).insert(insertRows);
-      if (insErr) throwIfMissingTable(insErr.message);
+      if (insErr) {
+        if (isMissingColumnError(insErr.message)) {
+          const legacyInsert = insertRows.map(({ekskul_id: _drop, ...rest}) => rest);
+          const {error: legErr} = await supabase.from(SB_TABLES.rapor_ekskul).insert(legacyInsert);
+          if (legErr) throwIfMissingTable(legErr.message);
+        } else {
+          throwIfMissingTable(insErr.message);
+        }
+      }
     }
   }
 
@@ -2998,6 +3038,494 @@ export async function dbListActivityLogs(params?: {
     logs: (data || []) as ActivityLogItem[],
     migration_required: false,
   };
+}
+
+// ================== EKSTRAKURIKULER & PEMBINA EKSKUL ==================
+
+export interface DbPembinaEkskulRow {
+  id: string;
+  pembina_id: string;
+  ekskul_id: string;
+}
+
+const EKSKUL_MIGRATION_HINT =
+  'Tabel Ekstrakurikuler & Pembina belum dibuat di database. Jalankan supabase/migrations/20261218_ekskul_pembina.sql di Supabase SQL Editor.';
+
+export async function dbListEkskul(activeOnly = true): Promise<{
+  rows: EkskulItem[];
+  migration_required: boolean;
+}> {
+  const supabase = requireSupabase();
+  let q = supabase.from(SB_TABLES.ekskul).select('id, nama, urutan, aktif');
+  if (activeOnly) q = q.eq('aktif', true);
+  const {data, error} = await q.order('urutan', {ascending: true}).order('nama', {ascending: true});
+  if (error) {
+    if (isMissingRelationError(error.message)) {
+      return {rows: [], migration_required: true};
+    }
+    throw new Error(error.message);
+  }
+  return {rows: (data || []) as EkskulItem[], migration_required: false};
+}
+
+export async function dbUpsertEkskul(nama: string, urutan = 1): Promise<EkskulItem> {
+  const supabase = requireSupabase();
+  const cleanNama = nama.trim();
+  const {data, error} = await supabase
+    .from(SB_TABLES.ekskul)
+    .upsert({nama: cleanNama, urutan, aktif: true}, {onConflict: 'nama'})
+    .select('id, nama, urutan, aktif')
+    .single();
+  if (error) {
+    if (isMissingRelationError(error.message)) {
+      throw new Error(EKSKUL_MIGRATION_HINT);
+    }
+    throw new Error(error.message);
+  }
+  return data as EkskulItem;
+}
+
+export async function dbBatchUpsertEkskul(
+  items: Array<{nama: string; urutan: number}>
+): Promise<EkskulItem[]> {
+  if (items.length === 0) return [];
+  const supabase = requireSupabase();
+  const payload = items.map((it) => ({
+    nama: it.nama.trim(),
+    urutan: it.urutan,
+    aktif: true,
+  }));
+  const {data, error} = await supabase
+    .from(SB_TABLES.ekskul)
+    .upsert(payload, {onConflict: 'nama'})
+    .select('id, nama, urutan, aktif');
+  if (error) {
+    if (isMissingRelationError(error.message)) {
+      throw new Error(EKSKUL_MIGRATION_HINT);
+    }
+    throw new Error(error.message);
+  }
+  return (data || []) as EkskulItem[];
+}
+
+export async function dbUpdateEkskul(id: string, updates: Partial<EkskulItem>): Promise<EkskulItem> {
+  const supabase = requireSupabase();
+  let previousNama: string | null = null;
+  if (typeof updates.nama === 'string' && updates.nama.trim()) {
+    const {data: prev} = await supabase
+      .from(SB_TABLES.ekskul)
+      .select('nama')
+      .eq('id', id)
+      .maybeSingle();
+    if (prev && typeof prev.nama === 'string') {
+      previousNama = prev.nama;
+    }
+  }
+
+  const {data, error} = await supabase
+    .from(SB_TABLES.ekskul)
+    .update(updates)
+    .eq('id', id)
+    .select('id, nama, urutan, aktif')
+    .single();
+  if (error) {
+    if (isMissingRelationError(error.message)) {
+      throw new Error(EKSKUL_MIGRATION_HINT);
+    }
+    throw new Error(error.message);
+  }
+
+  const updated = data as EkskulItem;
+  if (previousNama && previousNama !== updated.nama) {
+    const {error: syncErr} = await supabase
+      .from(SB_TABLES.rapor_ekskul)
+      .update({nama_ekskul: updated.nama, ekskul_id: updated.id})
+      .or(`ekskul_id.eq.${updated.id},nama_ekskul.ilike.${previousNama}`);
+    if (syncErr && isMissingColumnError(syncErr.message)) {
+      await supabase
+        .from(SB_TABLES.rapor_ekskul)
+        .update({nama_ekskul: updated.nama})
+        .ilike('nama_ekskul', previousNama);
+    }
+  }
+  return updated;
+}
+
+export async function dbDeleteOrArchiveEkskul(
+  id: string
+): Promise<{archived?: boolean; deleted?: boolean}> {
+  const supabase = requireSupabase();
+  const {data: obj, error: findErr} = await supabase
+    .from(SB_TABLES.ekskul)
+    .select('nama')
+    .eq('id', id)
+    .maybeSingle();
+  if (findErr) {
+    if (isMissingRelationError(findErr.message)) throw new Error(EKSKUL_MIGRATION_HINT);
+    throw new Error(findErr.message);
+  }
+  if (!obj) throw new Error('Ekstrakurikuler tidak ditemukan.');
+
+  const {count, error: cntErr} = await supabase
+    .from(SB_TABLES.rapor_ekskul)
+    .select('id', {count: 'exact', head: true})
+    .eq('ekskul_id', id);
+
+  let usedCount = count ?? 0;
+  if (cntErr && isMissingColumnError(cntErr.message)) {
+    const {count: nameCount} = await supabase
+      .from(SB_TABLES.rapor_ekskul)
+      .select('id', {count: 'exact', head: true})
+      .ilike('nama_ekskul', obj.nama);
+    usedCount = nameCount ?? 0;
+  }
+
+  if (usedCount > 0) {
+    const {error} = await supabase.from(SB_TABLES.ekskul).update({aktif: false}).eq('id', id);
+    if (error) throw new Error(error.message);
+    return {archived: true};
+  }
+
+  const {error} = await supabase.from(SB_TABLES.ekskul).delete().eq('id', id);
+  if (error) throw new Error(error.message);
+  return {deleted: true};
+}
+
+export async function dbReorderEkskul(orderedIds: string[]): Promise<void> {
+  const supabase = requireSupabase();
+  const uniqueIds = Array.from(new Set(orderedIds.map((id) => id.trim()).filter(Boolean)));
+  await Promise.all(
+    uniqueIds.map(async (id, idx) => {
+      const {error} = await supabase
+        .from(SB_TABLES.ekskul)
+        .update({urutan: idx + 1})
+        .eq('id', id);
+      if (error) {
+        if (isMissingRelationError(error.message)) throw new Error(EKSKUL_MIGRATION_HINT);
+        throw new Error(error.message);
+      }
+    })
+  );
+}
+
+export async function dbListPembinaEkskul(pembinaId?: string): Promise<{
+  rows: DbPembinaEkskulRow[];
+  migration_required: boolean;
+}> {
+  const supabase = requireSupabase();
+  let q = supabase.from(SB_TABLES.pembina_ekskul).select('id, pembina_id, ekskul_id');
+  if (pembinaId) q = q.eq('pembina_id', pembinaId);
+  const {data, error} = await q;
+  if (error) {
+    if (isMissingRelationError(error.message)) {
+      return {rows: [], migration_required: true};
+    }
+    throw new Error(error.message);
+  }
+  return {rows: (data || []) as DbPembinaEkskulRow[], migration_required: false};
+}
+
+export async function dbCreatePembinaEkskul(
+  pembinaId: string,
+  ekskulId: string
+): Promise<DbPembinaEkskulRow> {
+  const supabase = requireSupabase();
+  const {data, error} = await supabase
+    .from(SB_TABLES.pembina_ekskul)
+    .upsert({pembina_id: pembinaId, ekskul_id: ekskulId}, {onConflict: 'pembina_id,ekskul_id'})
+    .select('id, pembina_id, ekskul_id')
+    .single();
+  if (error) {
+    if (isMissingRelationError(error.message)) throw new Error(EKSKUL_MIGRATION_HINT);
+    throw new Error(error.message);
+  }
+  return data as DbPembinaEkskulRow;
+}
+
+export async function dbDeletePembinaEkskul(id: string): Promise<void> {
+  const supabase = requireSupabase();
+  const {error} = await supabase.from(SB_TABLES.pembina_ekskul).delete().eq('id', id);
+  if (error) {
+    if (isMissingRelationError(error.message)) throw new Error(EKSKUL_MIGRATION_HINT);
+    throw new Error(error.message);
+  }
+}
+
+export async function dbListAllRaporEkskul(): Promise<{
+  rows: RaporEkskulItem[];
+  migration_required: boolean;
+}> {
+  const supabase = requireSupabase();
+  try {
+    const rows = await fetchAllSupabaseRows<RaporEkskulItem>((from, to) =>
+      supabase
+        .from(SB_TABLES.rapor_ekskul)
+        .select('id, siswa_id, ekskul_id, urutan, nama_ekskul, predikat, keterangan, updated_at')
+        .order('siswa_id', {ascending: true})
+        .order('urutan', {ascending: true})
+        .range(from, to)
+    );
+    return {rows, migration_required: false};
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (isMissingColumnError(msg)) {
+      const rows = await fetchAllSupabaseRows<RaporEkskulItem>((from, to) =>
+        supabase
+          .from(SB_TABLES.rapor_ekskul)
+          .select('id, siswa_id, urutan, nama_ekskul, predikat, keterangan, updated_at')
+          .order('siswa_id', {ascending: true})
+          .order('urutan', {ascending: true})
+          .range(from, to)
+      );
+      return {rows, migration_required: true};
+    }
+    if (isMissingRelationError(msg)) {
+      return {rows: [], migration_required: true};
+    }
+    throw err;
+  }
+}
+
+export async function dbBatchUpsertEkskulMembers(params: {
+  rows: Array<{
+    siswa_id: string;
+    ekskul_id: string;
+    ekskul_nama: string;
+    predikat?: string;
+    keterangan?: string;
+  }>;
+  userId: string;
+  replaceEkskuls?: Array<{id: string; nama: string}>;
+}): Promise<{inserted: number; updated: number; removed: number}> {
+  const supabase = requireSupabase();
+  const existingBundle = await dbListAllRaporEkskul();
+  const existingRows = existingBundle.rows;
+  const nowIso = new Date().toISOString();
+
+  const incomingSet = new Set(
+    params.rows.map((r) => `${r.siswa_id}|${r.ekskul_id}`)
+  );
+  const incomingByNameSet = new Set(
+    params.rows.map((r) => `${r.siswa_id}|${r.ekskul_nama.trim().toLowerCase()}`)
+  );
+
+  let removed = 0;
+  if (params.replaceEkskuls && params.replaceEkskuls.length > 0) {
+    const replaceIds = new Set(params.replaceEkskuls.map((e) => e.id));
+    const replaceNames = new Set(
+      params.replaceEkskuls.map((e) => e.nama.trim().toLowerCase())
+    );
+    const deleteIds: string[] = [];
+    for (const ex of existingRows) {
+      if (!ex.id) continue;
+      const matchEkskul =
+        (ex.ekskul_id && replaceIds.has(ex.ekskul_id)) ||
+        replaceNames.has(ex.nama_ekskul.trim().toLowerCase());
+      if (!matchEkskul) continue;
+      const inIncoming =
+        (ex.ekskul_id && incomingSet.has(`${ex.siswa_id}|${ex.ekskul_id}`)) ||
+        incomingByNameSet.has(`${ex.siswa_id}|${ex.nama_ekskul.trim().toLowerCase()}`);
+      if (!inIncoming) {
+        deleteIds.push(ex.id);
+      }
+    }
+    const DEL_CHUNK = 200;
+    for (let i = 0; i < deleteIds.length; i += DEL_CHUNK) {
+      const slice = deleteIds.slice(i, i + DEL_CHUNK);
+      const {error} = await supabase.from(SB_TABLES.rapor_ekskul).delete().in('id', slice);
+      if (error) throw new Error(error.message);
+      removed += slice.length;
+    }
+  }
+
+  const existingByPair = new Map<string, RaporEkskulItem>();
+  const maxUrutanBySiswa = new Map<string, number>();
+  for (const ex of existingRows) {
+    maxUrutanBySiswa.set(
+      ex.siswa_id,
+      Math.max(maxUrutanBySiswa.get(ex.siswa_id) || 0, ex.urutan || 0)
+    );
+    if (ex.ekskul_id) {
+      existingByPair.set(`${ex.siswa_id}|id:${ex.ekskul_id}`, ex);
+    }
+    existingByPair.set(
+      `${ex.siswa_id}|name:${ex.nama_ekskul.trim().toLowerCase()}`,
+      ex
+    );
+  }
+
+  const inserts: Array<{
+    siswa_id: string;
+    ekskul_id: string;
+    urutan: number;
+    nama_ekskul: string;
+    predikat: string;
+    keterangan: string;
+    diubah_oleh: string;
+    updated_at: string;
+  }> = [];
+  let updated = 0;
+
+  for (const r of params.rows) {
+    const existing =
+      existingByPair.get(`${r.siswa_id}|id:${r.ekskul_id}`) ||
+      existingByPair.get(`${r.siswa_id}|name:${r.ekskul_nama.trim().toLowerCase()}`);
+
+    const nextPred =
+      r.predikat !== undefined && r.predikat.trim() !== ''
+        ? r.predikat.trim()
+        : existing?.predikat || '';
+    const nextKet =
+      r.keterangan !== undefined && r.keterangan.trim() !== ''
+        ? r.keterangan.trim()
+        : existing?.keterangan || '';
+
+    if (existing?.id) {
+      const needsUpdate =
+        existing.ekskul_id !== r.ekskul_id ||
+        existing.nama_ekskul !== r.ekskul_nama ||
+        existing.predikat !== nextPred ||
+        existing.keterangan !== nextKet;
+      if (needsUpdate) {
+        const {error} = await supabase
+          .from(SB_TABLES.rapor_ekskul)
+          .update({
+            ekskul_id: r.ekskul_id,
+            nama_ekskul: r.ekskul_nama,
+            predikat: nextPred,
+            keterangan: nextKet,
+            diubah_oleh: params.userId,
+            updated_at: nowIso,
+          })
+          .eq('id', existing.id);
+        if (error) {
+          if (isMissingColumnError(error.message)) {
+            throw new Error(EKSKUL_MIGRATION_HINT);
+          }
+          throw new Error(error.message);
+        }
+        updated++;
+      }
+    } else {
+      const nextUrutan = (maxUrutanBySiswa.get(r.siswa_id) || 0) + 1;
+      maxUrutanBySiswa.set(r.siswa_id, nextUrutan);
+      inserts.push({
+        siswa_id: r.siswa_id,
+        ekskul_id: r.ekskul_id,
+        urutan: nextUrutan,
+        nama_ekskul: r.ekskul_nama,
+        predikat: nextPred,
+        keterangan: nextKet,
+        diubah_oleh: params.userId,
+        updated_at: nowIso,
+      });
+    }
+  }
+
+  const INS_CHUNK = 200;
+  for (let i = 0; i < inserts.length; i += INS_CHUNK) {
+    const slice = inserts.slice(i, i + INS_CHUNK);
+    const {error} = await supabase.from(SB_TABLES.rapor_ekskul).insert(slice);
+    if (error) {
+      if (isMissingColumnError(error.message)) {
+        throw new Error(EKSKUL_MIGRATION_HINT);
+      }
+      throw new Error(error.message);
+    }
+  }
+
+  return {inserted: inserts.length, updated, removed};
+}
+
+export async function dbBatchSaveEkskulScores(params: {
+  ekskulId: string;
+  ekskulNama: string;
+  rows: Array<{
+    siswa_id: string;
+    predikat: string;
+    keterangan: string;
+  }>;
+  userId: string;
+}): Promise<void> {
+  if (params.rows.length === 0) return;
+  const supabase = requireSupabase();
+  const nowIso = new Date().toISOString();
+  const siswaIds = Array.from(new Set(params.rows.map((r) => r.siswa_id)));
+
+  const {data: existingData, error: fetchErr} = await supabase
+    .from(SB_TABLES.rapor_ekskul)
+    .select('id, siswa_id, ekskul_id, nama_ekskul')
+    .in('siswa_id', siswaIds);
+  if (fetchErr) {
+    if (isMissingColumnError(fetchErr.message)) throw new Error(EKSKUL_MIGRATION_HINT);
+    throw new Error(fetchErr.message);
+  }
+
+  const targetNameNorm = params.ekskulNama.trim().toLowerCase();
+  const rowIdBySiswa = new Map<string, string>();
+  for (const item of (existingData || []) as Array<{
+    id: string;
+    siswa_id: string;
+    ekskul_id?: string | null;
+    nama_ekskul: string;
+  }>) {
+    if (
+      item.ekskul_id === params.ekskulId ||
+      item.nama_ekskul.trim().toLowerCase() === targetNameNorm
+    ) {
+      rowIdBySiswa.set(item.siswa_id, item.id);
+    }
+  }
+
+  await Promise.all(
+    params.rows.map(async (r) => {
+      const existingId = rowIdBySiswa.get(r.siswa_id);
+      if (!existingId) return;
+      const {error} = await supabase
+        .from(SB_TABLES.rapor_ekskul)
+        .update({
+          ekskul_id: params.ekskulId,
+          nama_ekskul: params.ekskulNama,
+          predikat: r.predikat.trim(),
+          keterangan: r.keterangan.trim(),
+          diubah_oleh: params.userId,
+          updated_at: nowIso,
+        })
+        .eq('id', existingId);
+      if (error) {
+        if (isMissingColumnError(error.message)) throw new Error(EKSKUL_MIGRATION_HINT);
+        throw new Error(error.message);
+      }
+    })
+  );
+}
+
+export async function dbRemoveEkskulMember(
+  siswaId: string,
+  ekskulId: string,
+  ekskulNama: string
+): Promise<void> {
+  const supabase = requireSupabase();
+  const {data, error: findErr} = await supabase
+    .from(SB_TABLES.rapor_ekskul)
+    .select('id, ekskul_id, nama_ekskul')
+    .eq('siswa_id', siswaId);
+  if (findErr) {
+    if (isMissingColumnError(findErr.message)) throw new Error(EKSKUL_MIGRATION_HINT);
+    throw new Error(findErr.message);
+  }
+  const targetNameNorm = ekskulNama.trim().toLowerCase();
+  const toDelete = ((data || []) as Array<{id: string; ekskul_id?: string | null; nama_ekskul: string}>)
+    .filter(
+      (item) =>
+        item.ekskul_id === ekskulId || item.nama_ekskul.trim().toLowerCase() === targetNameNorm
+    )
+    .map((item) => item.id);
+
+  if (toDelete.length > 0) {
+    const {error} = await supabase.from(SB_TABLES.rapor_ekskul).delete().in('id', toDelete);
+    if (error) throw new Error(error.message);
+  }
 }
 
 

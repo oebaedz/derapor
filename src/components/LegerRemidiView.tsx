@@ -1,6 +1,7 @@
-import {AlertTriangle, Download, Edit3, Image as ImageIcon, Lock, Search, X} from 'lucide-react';
+import {AlertTriangle, CalendarClock, Download, Edit3, Image as ImageIcon, Lock, Search, X} from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
+import {getRemidiDeadlineStatus} from '../lib/deadline';
 import {getExamShortCode} from '../lib/examLabel';
 import {exportLegerToExcel} from '../lib/excelExport';
 import {hasPermission} from '../lib/permissions';
@@ -425,17 +426,59 @@ export function LegerRemidiView({
                     {user.role === 'admin'
                       ? 'Mode Edit Admin Aktif'
                       : !leger.pengaturan.input_dibuka
-                        ? 'Input Ditutup — Hak Edit Wali Kelas Aktif'
+                        ? 'Input Utama Ditutup — Hak Edit Wali Kelas Aktif'
                         : 'Input Dibuka — Hak Edit Wali Kelas Aktif'}
+                    {user.role !== 'admin' && !(leger.pengaturan.input_remidi_dibuka ?? true)
+                      ? ' · Remidi Ditutup'
+                      : ''}
                   </span>
                 ) : !leger.pengaturan.input_dibuka ? (
-                  <span className="text-amber-700 font-medium inline-flex items-center gap-1">
-                    <Lock className="w-3.5 h-3.5" />
-                    Input Ditutup
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                    <span className="text-amber-700 font-medium inline-flex items-center gap-1">
+                      <Lock className="w-3.5 h-3.5" />
+                      Input Utama Ditutup
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={
+                        (leger.pengaturan.input_remidi_dibuka ?? true)
+                          ? 'text-teal-700 font-semibold'
+                          : 'text-slate-500 font-medium'
+                      }
+                    >
+                      {(leger.pengaturan.input_remidi_dibuka ?? true)
+                        ? 'Input Remidi Dibuka'
+                        : 'Input Remidi Ditutup'}
+                    </span>
                   </span>
                 ) : (
-                  <span>Input Sedang Dibuka</span>
+                  <span>
+                    Input Sedang Dibuka
+                    {!(leger.pengaturan.input_remidi_dibuka ?? true) ? ' · Remidi Ditutup' : ''}
+                  </span>
                 )}
+                {(() => {
+                  const remSt = getRemidiDeadlineStatus(
+                    leger.pengaturan.deadline_remidi ?? pengaturan?.deadline_remidi,
+                    leger.pengaturan.input_remidi_dibuka ?? true
+                  );
+                  if (!remSt.has_deadline) return null;
+                  return (
+                    <span
+                      title={remSt.detail_text}
+                      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                        remSt.tone === 'rose'
+                          ? 'border-rose-200 bg-rose-50 text-rose-700'
+                          : remSt.tone === 'amber'
+                            ? 'border-amber-200 bg-amber-50 text-amber-800'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      }`}
+                    >
+                      <CalendarClock className="w-3 h-3 shrink-0" />
+                      <span>{remSt.detail_text}</span>
+                    </span>
+                  );
+                })()}
               </>
             )}
           </div>

@@ -132,7 +132,7 @@ const PROFIL_PREDIKAT_OPTIONS = [
 ];
 
 const PROGRAM_PREDIKAT_OPTIONS = ['Sangat Baik', 'Baik', 'Cukup'];
-const EKSKUL_PREDIKAT_OPTIONS = ['Sangat Baik', 'Baik', 'Cukup'];
+const EKSKUL_PREDIKAT_OPTIONS = ['Sangat Baik', 'Baik', 'Cukup', 'Kurang'];
 
 interface ProfilFormRow {
   dimensi_kode: number;
@@ -141,6 +141,7 @@ interface ProfilFormRow {
 }
 
 interface EkskulFormRow {
+  ekskul_id?: string | null;
   nama_ekskul: string;
   predikat: string;
   keterangan: string;
@@ -206,6 +207,7 @@ function buildStudentDraft(
     .filter((e) => e.siswa_id === siswaId)
     .sort((a, b) => a.urutan - b.urutan)
     .map((e) => ({
+      ekskul_id: e.ekskul_id ?? null,
       nama_ekskul: e.nama_ekskul,
       predikat: e.predikat,
       keterangan: e.keterangan,
@@ -891,7 +893,9 @@ export function RaporWaliView({
                           : null,
                     }),
               },
-              ekskul: draft.ekskul.filter((e) => e.nama_ekskul.trim().length > 0),
+              ...(user.role === 'admin'
+                ? {ekskul: draft.ekskul.filter((e) => e.nama_ekskul.trim().length > 0)}
+                : {}),
             };
 
       const saved = await apiFetch<{
@@ -921,10 +925,14 @@ export function RaporWaliView({
                   ...prev.program_unggulan.filter((p) => p.siswa_id !== currentStudent.id),
                   ...saved.program_unggulan,
                 ],
-                ekskul: [
-                  ...prev.ekskul.filter((e) => e.siswa_id !== currentStudent.id),
-                  ...saved.ekskul,
-                ],
+                ...(user.role === 'admin'
+                  ? {
+                      ekskul: [
+                        ...prev.ekskul.filter((e) => e.siswa_id !== currentStudent.id),
+                        ...saved.ekskul,
+                      ],
+                    }
+                  : {}),
               }),
         };
       });
@@ -3267,46 +3275,41 @@ export function RaporWaliView({
                   </section>
 
                   {/* EKSTRAKURIKULER */}
-                  <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                      <div>
-                        <h3 className="font-display text-base font-bold text-slate-900">
-                          Ekstrakurikuler
-                        </h3>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Daftar kegiatan ekstrakurikuler yang diikuti siswa (maksimal 10 baris).
-                        </p>
-                      </div>
+                  {(() => {
+                    const isEkskulReadOnly = readOnly || user.role !== 'admin';
+                    const pembinaMap = data?.ekskul_pembina_by_nama || {};
+                    const getPembinaNames = (ekNama: string): string[] => {
+                      const norm = ekNama.trim().toLowerCase();
+                      if (!norm) return [];
+                      for (const [k, names] of Object.entries(pembinaMap)) {
+                        if (k.trim().toLowerCase() === norm) return names;
+                      }
+                      return [];
+                    };
 
-                      {!readOnly && (
-                        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
-                          {templateMassalAktif &&
-                            !draft.ekskul.some(
-                              (e) => e.nama_ekskul.toLowerCase() === 'pramuka'
-                            ) && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateDraft((prev) => ({
-                                    ...prev,
-                                    ekskul: [
-                                      {
-                                        nama_ekskul: 'Pramuka',
-                                        predikat: 'Baik',
-                                        keterangan:
-                                          'Aktif mengikuti latihan rutin dan bekerja sama dalam kegiatan regu.',
-                                      },
-                                      ...prev.ekskul,
-                                    ],
-                                  }))
-                                }
-                                className="w-full sm:w-auto min-h-[38px] sm:min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Pramuka (Preset)</span>
-                              </button>
-                            )}
-                          {draft.ekskul.length < 10 && (
+                    return (
+                      <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="font-display text-base font-bold text-slate-900">
+                                Ekstrakurikuler
+                              </h3>
+                              {user.role !== 'admin' && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                                  <Lock className="w-3 h-3" />
+                                  Hanya Baca
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              {user.role !== 'admin'
+                                ? 'Keanggotaan dan nilai ekstrakurikuler dikelola oleh Admin dan Pembina Ekstrakurikuler.'
+                                : 'Daftar kegiatan ekstrakurikuler yang diikuti siswa (maksimal 10 baris).'}
+                            </p>
+                          </div>
+
+                          {!isEkskulReadOnly && draft.ekskul.length < 10 && (
                             <button
                               type="button"
                               onClick={() =>
@@ -3314,121 +3317,128 @@ export function RaporWaliView({
                                   ...prev,
                                   ekskul: [
                                     ...prev.ekskul,
-                                    {nama_ekskul: '', predikat: '', keterangan: ''},
+                                    {ekskul_id: null, nama_ekskul: '', predikat: '', keterangan: ''},
                                   ],
                                 }))
                               }
-                              className={`w-full sm:w-auto min-h-[38px] sm:min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
-                                !(
-                                  templateMassalAktif &&
-                                  !draft.ekskul.some((e) => e.nama_ekskul.toLowerCase() === 'pramuka')
-                                )
-                                  ? 'col-span-2'
-                                  : ''
-                              }`}
+                              className="w-full sm:w-auto min-h-[38px] sm:min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>Tambah Ekskul</span>
                             </button>
                           )}
                         </div>
-                      )}
-                    </div>
 
-                    {draft.ekskul.length === 0 ? (
-                      <div className="p-5 text-center text-xs text-slate-500">
-                        Belum ada kegiatan ekstrakurikuler ditambahkan untuk siswa ini.
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-slate-100">
-                        {draft.ekskul.map((row, idx) => {
-                          const updateEkskulRow = (patch: Partial<EkskulFormRow>) => {
-                            updateDraft((prev) => ({
-                              ...prev,
-                              ekskul: prev.ekskul.map((item, i) =>
-                                i === idx ? {...item, ...patch} : item
-                              ),
-                            }));
-                          };
-                          return (
-                            <div
-                              key={idx}
-                              className="p-4 sm:px-5 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
-                            >
-                              <div className="sm:col-span-4">
-                                <label className="block text-xs font-medium text-slate-600 mb-1">
-                                  Kegiatan #{idx + 1}
-                                </label>
-                                <input
-                                  type="text"
-                                  disabled={readOnly}
-                                  value={row.nama_ekskul}
-                                  onChange={(e) => updateEkskulRow({nama_ekskul: e.target.value})}
-                                  placeholder="Mis. Pramuka / Futsal / Kaligrafi"
-                                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
-                                />
-                              </div>
-
-                              <div className="sm:col-span-3">
-                                <label className="block text-xs font-medium text-slate-600 mb-1">
-                                  Predikat
-                                </label>
-                                <select
-                                  disabled={readOnly}
-                                  value={row.predikat}
-                                  onChange={(e) => updateEkskulRow({predikat: e.target.value})}
-                                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                        {draft.ekskul.length === 0 ? (
+                          <div className="p-5 text-center text-xs text-slate-500">
+                            {isEkskulReadOnly
+                              ? 'Siswa ini belum terdaftar mengikuti ekstrakurikuler apa pun.'
+                              : 'Belum ada kegiatan ekstrakurikuler ditambahkan untuk siswa ini.'}
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-slate-100">
+                            {draft.ekskul.map((row, idx) => {
+                              const pembinaNames = getPembinaNames(row.nama_ekskul);
+                              const updateEkskulRow = (patch: Partial<EkskulFormRow>) => {
+                                updateDraft((prev) => ({
+                                  ...prev,
+                                  ekskul: prev.ekskul.map((item, i) =>
+                                    i === idx ? {...item, ...patch} : item
+                                  ),
+                                }));
+                              };
+                              return (
+                                <div
+                                  key={idx}
+                                  className="p-4 sm:px-5 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
                                 >
-                                  <option value="">-- Pilih Predikat --</option>
-                                  {EKSKUL_PREDIKAT_OPTIONS.map((p) => (
-                                    <option key={p} value={p}>
-                                      {p}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
+                                  <div className="sm:col-span-4">
+                                    <div className="flex items-center justify-between gap-2 mb-1">
+                                      <label className="block text-xs font-medium text-slate-600">
+                                        Kegiatan #{idx + 1}
+                                      </label>
+                                      {pembinaNames.length > 0 && (
+                                        <span className="text-[10px] font-medium text-teal-800 truncate">
+                                          Pembina: {pembinaNames.join(', ')}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <input
+                                      type="text"
+                                      disabled={isEkskulReadOnly}
+                                      value={row.nama_ekskul}
+                                      onChange={(e) =>
+                                        updateEkskulRow({nama_ekskul: e.target.value, ekskul_id: null})
+                                      }
+                                      placeholder="Mis. Pramuka / Futsal / Kaligrafi"
+                                      className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                                    />
+                                  </div>
 
-                              <div className="sm:col-span-4">
-                                <label className="block text-xs font-medium text-slate-600 mb-1">
-                                  Keterangan
-                                </label>
-                                <input
-                                  type="text"
-                                  disabled={readOnly}
-                                  value={row.keterangan}
-                                  onChange={(e) => updateEkskulRow({keterangan: e.target.value})}
-                                  placeholder="Catatan partisipasi..."
-                                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
-                                />
-                              </div>
+                                  <div className="sm:col-span-3">
+                                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                                      Predikat
+                                    </label>
+                                    <select
+                                      disabled={isEkskulReadOnly}
+                                      value={row.predikat}
+                                      onChange={(e) => updateEkskulRow({predikat: e.target.value})}
+                                      className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                                    >
+                                      <option value="">-- Pilih Predikat --</option>
+                                      {row.predikat && !EKSKUL_PREDIKAT_OPTIONS.includes(row.predikat) && (
+                                        <option value={row.predikat}>{row.predikat}</option>
+                                      )}
+                                      {EKSKUL_PREDIKAT_OPTIONS.map((p) => (
+                                        <option key={p} value={p}>
+                                          {p}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
 
-                              {!readOnly && (
-                                <div className="sm:col-span-1 flex justify-end">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateDraft((prev) => ({
-                                        ...prev,
-                                        ekskul: prev.ekskul.filter((_, i) => i !== idx),
-                                      }))
-                                    }
-                                    aria-label={`Hapus ekskul ${idx + 1}`}
-                                    className="w-full sm:w-auto min-h-[38px] sm:min-w-[38px] px-3 sm:px-0 rounded-xl border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-600 hover:text-red-700 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                    <span className="sm:hidden text-xs font-medium">
-                                      Hapus Baris
-                                    </span>
-                                  </button>
+                                  <div className={isEkskulReadOnly ? 'sm:col-span-5' : 'sm:col-span-4'}>
+                                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                                      Keterangan
+                                    </label>
+                                    <input
+                                      type="text"
+                                      disabled={isEkskulReadOnly}
+                                      value={row.keterangan}
+                                      onChange={(e) => updateEkskulRow({keterangan: e.target.value})}
+                                      placeholder={isEkskulReadOnly ? '—' : 'Catatan partisipasi...'}
+                                      className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                                    />
+                                  </div>
+
+                                  {!isEkskulReadOnly && (
+                                    <div className="sm:col-span-1 flex justify-end">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateDraft((prev) => ({
+                                            ...prev,
+                                            ekskul: prev.ekskul.filter((_, i) => i !== idx),
+                                          }))
+                                        }
+                                        aria-label={`Hapus ekskul ${idx + 1}`}
+                                        className="w-full sm:w-auto min-h-[38px] sm:min-w-[38px] px-3 sm:px-0 rounded-xl border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-600 hover:text-red-700 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                        <span className="sm:hidden text-xs font-medium">
+                                          Hapus Baris
+                                        </span>
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                  </section>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    );
+                  })()}
 
                   {!readOnly && (
                     <div

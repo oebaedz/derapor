@@ -1,12 +1,14 @@
 import {Award, CalendarClock, CheckCircle2, ChevronRight, Clock, Inbox, Lock, User} from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
 import {apiFetchCached, getApiCache} from '../lib/api';
-import {getMapelDeadlineStatus} from '../lib/deadline';
+import {getMapelDeadlineStatus, getRemidiDeadlineStatus} from '../lib/deadline';
 import {getExamShortCode} from '../lib/examLabel';
 import {hasPermission} from '../lib/permissions';
 import {readNavViewState, writeViewState} from '../lib/viewStateCache';
 import type {
+  EkskulAssignmentCard,
   KanvasAssignmentCard,
+  MapelDeadlineStatus,
   PengaturanData,
   SessionUser,
   TeachingAssignmentCard,
@@ -18,6 +20,7 @@ interface Props {
   navKey?: string;
   onSelectAssignment: (kelas: string, mapelId: string) => void;
   onSelectKanvas?: (programKelasId: string) => void;
+  onSelectEkskul?: (ekskulId: string) => void;
   onOpenLegerKelas: (kelas: string) => void;
   onOpenDashboard?: () => void;
   onOpenAdmin?: () => void;
@@ -27,17 +30,22 @@ interface AssignmentsApiPayload {
   pengaturan: PengaturanData;
   cards: TeachingAssignmentCard[];
   kanvas_cards?: KanvasAssignmentCard[];
+  ekskul_cards?: EkskulAssignmentCard[];
 }
 
 function AssignmentCardButton({
   card,
   examCode,
+  inputDibuka,
+  remidiDeadlineStatus,
   showTeacherName,
   showCpTp,
   onClick,
 }: {
   card: TeachingAssignmentCard;
   examCode: string;
+  inputDibuka: boolean;
+  remidiDeadlineStatus?: MapelDeadlineStatus;
   showTeacherName: boolean;
   showCpTp: boolean;
   onClick: () => void;
@@ -61,7 +69,8 @@ function AssignmentCardButton({
         : deadlineStatus.tone === 'emerald'
           ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
           : 'border-slate-200 bg-slate-50 text-slate-600';
-  const hasScheduleBadge = Boolean(deadlineStatus.short_badge || deadlineStatus.detail_text);
+  const hasScheduleBadge =
+    inputDibuka && Boolean(deadlineStatus.short_badge || deadlineStatus.detail_text);
 
   return (
     <button
@@ -121,6 +130,23 @@ function AssignmentCardButton({
                   </span>
                 </span>
               )}
+              {card.remidi_count > 0 &&
+                card.can_edit_remidi &&
+                remidiDeadlineStatus?.has_deadline && (
+                  <span
+                    title={remidiDeadlineStatus.detail_text}
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                      remidiDeadlineStatus.tone === 'rose'
+                        ? 'border-rose-200 bg-rose-50 text-rose-700'
+                        : remidiDeadlineStatus.tone === 'amber'
+                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                    <span>{remidiDeadlineStatus.short_badge}</span>
+                  </span>
+                )}
               {!card.can_edit && (
                 <span
                   title={card.edit_reason || 'Mode baca'}
@@ -238,12 +264,79 @@ function KanvasCardButton({
   );
 }
 
+function EkskulCardButton({
+  card,
+  showOwnHint,
+  onClick,
+}: {
+  card: EkskulAssignmentCard;
+  showOwnHint?: boolean;
+  onClick: () => void;
+}) {
+  const pct = card.total_siswa > 0 ? Math.round((card.terisi / card.total_siswa) * 100) : 0;
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="text-left bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 sm:p-5 transition-colors flex flex-col justify-between gap-2.5 sm:gap-3 cursor-pointer group min-w-0"
+    >
+      <div className="flex items-start justify-between gap-1.5 sm:gap-2.5">
+        <div className="min-w-0">
+          <div className="text-[10px] sm:text-xs text-teal-700 font-semibold leading-snug">
+            Ekstrakurikuler{showOwnHint ? ' · Tugas Anda' : ''}
+          </div>
+          <h3 className="mt-0.5 font-display text-[13px] sm:text-lg font-bold text-slate-900 group-hover:text-teal-800 leading-snug line-clamp-2 sm:line-clamp-1">
+            {card.ekskul_nama}
+          </h3>
+          <div className="mt-0.5 text-[10px] sm:text-[11px] text-slate-500 truncate">
+            {card.pembina_names.length > 0
+              ? `Pembina: ${card.pembina_names.join(', ')}`
+              : 'Belum ada pembina'}
+          </div>
+        </div>
+        <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 text-slate-400 group-hover:text-teal-700 shrink-0 mt-0.5" />
+      </div>
+
+      <div>
+        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+          <div
+            className={`h-full transition-all ${card.lengkap ? 'bg-emerald-600' : 'bg-teal-700'}`}
+            style={{width: `${pct}%`}}
+          />
+        </div>
+        <div className="mt-1.5 sm:mt-2 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2 text-[10px] sm:text-xs">
+          <span className="font-mono tabular-nums text-slate-600 truncate">
+            Terisi {card.terisi}/{card.total_siswa} siswa
+          </span>
+          {card.total_siswa === 0 ? (
+            <span className="text-[10px] sm:text-xs text-slate-400 font-medium shrink-0">
+              Belum ada anggota
+            </span>
+          ) : card.lengkap ? (
+            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 shrink-0">
+              <CheckCircle2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              Lengkap
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 font-semibold text-amber-700 shrink-0">
+              <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              Belum
+            </span>
+          )}
+        </div>
+      </div>
+    </button>
+  );
+}
+
 export function TeacherHomeView({
   user,
   pengaturan,
   navKey,
   onSelectAssignment,
   onSelectKanvas,
+  onSelectEkskul,
   onOpenLegerKelas,
   onOpenDashboard,
   onOpenAdmin,
@@ -253,6 +346,9 @@ export function TeacherHomeView({
   );
   const [kanvasCards, setKanvasCards] = useState<KanvasAssignmentCard[]>(
     () => getApiCache<AssignmentsApiPayload>('/api/guru/assignments')?.kanvas_cards ?? []
+  );
+  const [ekskulCards, setEkskulCards] = useState<EkskulAssignmentCard[]>(
+    () => getApiCache<AssignmentsApiPayload>('/api/guru/assignments')?.ekskul_cards ?? []
   );
   const [loading, setLoading] = useState(() => !getApiCache('/api/guru/assignments'));
   const [error, setError] = useState('');
@@ -273,6 +369,7 @@ export function TeacherHomeView({
     if (cached) {
       setCards(cached.cards);
       setKanvasCards(cached.kanvas_cards ?? []);
+      setEkskulCards(cached.ekskul_cards ?? []);
       setLoading(false);
     } else {
       setLoading(true);
@@ -282,6 +379,7 @@ export function TeacherHomeView({
         if (active) {
           setCards(fresh.cards);
           setKanvasCards(fresh.kanvas_cards ?? []);
+          setEkskulCards(fresh.ekskul_cards ?? []);
         }
       },
     })
@@ -289,6 +387,7 @@ export function TeacherHomeView({
         if (!active) return;
         setCards(res.cards);
         setKanvasCards(res.kanvas_cards ?? []);
+        setEkskulCards(res.ekskul_cards ?? []);
       })
       .catch((err) => {
         if (!active || cached) return;
@@ -314,6 +413,12 @@ export function TeacherHomeView({
     return kanvasCards;
   }, [kanvasCards, filterStatus]);
 
+  const filteredEkskulCards = useMemo(() => {
+    if (filterStatus === 'belum') return ekskulCards.filter((c) => !c.lengkap);
+    if (filterStatus === 'lengkap') return ekskulCards.filter((c) => c.lengkap);
+    return ekskulCards;
+  }, [ekskulCards, filterStatus]);
+
   const ownCards = useMemo(() => filteredCards.filter((c) => c.is_own_subject), [filteredCards]);
   const otherClassCards = useMemo(
     () => filteredCards.filter((c) => !c.is_own_subject),
@@ -323,6 +428,11 @@ export function TeacherHomeView({
   const isAdminOrPanitia =
     user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
   const cpTpAktif = pengaturan.input_cp_tp_dibuka ?? true;
+  const remidiDibuka = pengaturan.input_remidi_dibuka ?? true;
+  const remidiDeadlineStatus = useMemo(
+    () => getRemidiDeadlineStatus(pengaturan.deadline_remidi, remidiDibuka),
+    [pengaturan.deadline_remidi, remidiDibuka]
+  );
   const showCpTp = user.role === 'admin' || cpTpAktif;
   const examCode = getExamShortCode(pengaturan.judul_sumatif);
 
@@ -349,10 +459,13 @@ export function TeacherHomeView({
     });
   }, [filteredCards, isAdminOrPanitia]);
 
-  const totalTasks = cards.length + kanvasCards.length;
+  const totalTasks = cards.length + kanvasCards.length + ekskulCards.length;
   const totalLengkap =
-    cards.filter((c) => c.lengkap).length + kanvasCards.filter((c) => c.lengkap).length;
-  const hasVisibleFilteredCards = filteredCards.length > 0 || filteredKanvasCards.length > 0;
+    cards.filter((c) => c.lengkap).length +
+    kanvasCards.filter((c) => c.lengkap).length +
+    ekskulCards.filter((c) => c.lengkap).length;
+  const hasVisibleFilteredCards =
+    filteredCards.length > 0 || filteredKanvasCards.length > 0 || filteredEkskulCards.length > 0;
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -364,12 +477,18 @@ export function TeacherHomeView({
             {user.role === 'admin'
               ? 'Mode Admin'
               : user.role === 'panitia'
-                ? ownCards.length > 0 || kanvasCards.some((k) => k.can_edit)
+                ? ownCards.length > 0 ||
+                  kanvasCards.some((k) => k.can_edit) ||
+                  ekskulCards.some((e) => e.can_edit)
                   ? 'Mode Panitia (Edit Tugas Diampu · Pantau Kelas Lain)'
                   : 'Mode Panitia (Hanya Baca)'
-                : kanvasCards.length > 0 && cards.length === 0
+                : cards.length === 0 && kanvasCards.length > 0 && ekskulCards.length === 0
                   ? 'Mentor KANVAS'
-                  : 'Guru Pengampu'}
+                  : cards.length === 0 && ekskulCards.length > 0 && kanvasCards.length === 0
+                    ? 'Pembina Ekstrakurikuler'
+                    : cards.length === 0 && (kanvasCards.length > 0 || ekskulCards.length > 0)
+                      ? 'Mentor KANVAS & Pembina Ekskul'
+                      : 'Guru Pengampu'}
           </div>
           <h1 className="mt-0.5 font-display text-base sm:text-2xl font-bold text-slate-900">
             Input Nilai Siswa
@@ -385,11 +504,38 @@ export function TeacherHomeView({
               <span className="text-amber-700 font-semibold inline-flex items-center gap-1">
                 <Lock className="w-3.5 h-3.5" />
                 {user.kelas_wali
-                  ? `Input Ditutup (Wali ${user.kelas_wali} dapat edit)`
-                  : kanvasCards.length > 0 && pengaturan.menu_rapor_aktif
-                    ? 'Input Mapel Ditutup (KANVAS Aktif)'
-                    : 'Input Ditutup (Mode Lihat)'}
+                  ? `Input Utama Ditutup (Wali ${user.kelas_wali} dapat edit)`
+                  : (kanvasCards.length > 0 || ekskulCards.length > 0) && pengaturan.menu_rapor_aktif
+                    ? 'Input Mapel Ditutup (KANVAS & Ekskul Aktif)'
+                    : 'Input Utama Ditutup'}
               </span>
+            )}
+            {(!pengaturan.input_dibuka || !remidiDibuka || remidiDeadlineStatus.has_deadline) && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    remidiDibuka ? 'text-teal-700 font-semibold' : 'text-slate-500 font-medium'
+                  }
+                >
+                  {remidiDibuka ? 'Periode Remidi Dibuka' : 'Input Remidi Ditutup'}
+                </span>
+                {remidiDeadlineStatus.has_deadline && (
+                  <span
+                    title={remidiDeadlineStatus.detail_text}
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                      remidiDeadlineStatus.tone === 'rose'
+                        ? 'border-rose-200 bg-rose-50 text-rose-700'
+                        : remidiDeadlineStatus.tone === 'amber'
+                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    <CalendarClock className="w-3 h-3 shrink-0" />
+                    <span>{remidiDeadlineStatus.detail_text}</span>
+                  </span>
+                )}
+              </>
             )}
             {cpTpAktif ? (
               <>
@@ -557,6 +703,60 @@ export function TeacherHomeView({
             </section>
           )}
 
+          {/* Ekstrakurikuler (Pembina) */}
+          {filteredEkskulCards.length > 0 && onSelectEkskul && (
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Award className="w-4 h-4 text-teal-700 shrink-0" />
+                  <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
+                    Ekstrakurikuler (Pembina) ({filteredEkskulCards.length})
+                  </h2>
+                </div>
+                <span className="text-[11px] sm:text-xs font-mono text-slate-500 tabular-nums shrink-0">
+                  {filteredEkskulCards.filter((c) => c.lengkap).length}/{filteredEkskulCards.length} lengkap
+                </span>
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
+                {filteredEkskulCards.map((ekCard) => (
+                  <EkskulCardButton
+                    key={ekCard.ekskul_id}
+                    card={ekCard}
+                    showOwnHint={user.role === 'panitia' && ekCard.can_edit}
+                    onClick={() => onSelectEkskul(ekCard.ekskul_id)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Ekstrakurikuler (Pembina) */}
+          {filteredEkskulCards.length > 0 && onSelectEkskul && (
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Award className="w-4 h-4 text-teal-700 shrink-0" />
+                  <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
+                    Ekstrakurikuler (Pembina) ({filteredEkskulCards.length})
+                  </h2>
+                </div>
+                <span className="text-[11px] sm:text-xs font-mono text-slate-500 tabular-nums shrink-0">
+                  {filteredEkskulCards.filter((c) => c.lengkap).length}/{filteredEkskulCards.length} lengkap
+                </span>
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
+                {filteredEkskulCards.map((ekCard) => (
+                  <EkskulCardButton
+                    key={ekCard.ekskul_id}
+                    card={ekCard}
+                    showOwnHint={user.role === 'panitia' && ekCard.can_edit}
+                    onClick={() => onSelectEkskul(ekCard.ekskul_id)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
           {user.role === 'panitia' && ownCards.length > 0 && (
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 px-1">
@@ -564,7 +764,11 @@ export function TeacherHomeView({
                   Mapel yang Anda Ampu ({ownCards.length})
                 </h2>
                 <span className="text-[11px] sm:text-xs text-teal-700 font-medium">
-                  {pengaturan.input_dibuka ? 'Dapat diisi sekarang' : 'Input ditutup (hanya baca)'}
+                  {pengaturan.input_dibuka
+                    ? 'Dapat diisi sekarang'
+                    : remidiDibuka
+                      ? 'Input utama ditutup · Remidi dibuka'
+                      : 'Input ditutup (hanya baca)'}
                 </span>
               </div>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
@@ -573,6 +777,8 @@ export function TeacherHomeView({
                     key={`own-${card.kelas}|${card.mapel_id}`}
                     card={card}
                     examCode={examCode}
+                    inputDibuka={pengaturan.input_dibuka}
+                    remidiDeadlineStatus={remidiDeadlineStatus}
                     showTeacherName={false}
                     showCpTp={showCpTp}
                     onClick={() => onSelectAssignment(card.kelas, card.mapel_id)}
@@ -606,6 +812,8 @@ export function TeacherHomeView({
                           key={`${card.kelas}|${card.mapel_id}`}
                           card={card}
                           examCode={examCode}
+                          inputDibuka={pengaturan.input_dibuka}
+                          remidiDeadlineStatus={remidiDeadlineStatus}
                           showTeacherName={false}
                           showCpTp={showCpTp}
                           onClick={() => onSelectAssignment(card.kelas, card.mapel_id)}
@@ -626,7 +834,11 @@ export function TeacherHomeView({
                       Mapel Anda ({ownCards.length})
                     </h2>
                     <span className="text-[11px] sm:text-xs text-teal-700 font-medium">
-                      {pengaturan.input_dibuka ? 'Dapat diisi sekarang' : 'Input ditutup'}
+                      {pengaturan.input_dibuka
+                        ? 'Dapat diisi sekarang'
+                        : remidiDibuka
+                          ? 'Input utama ditutup · Remidi dibuka'
+                          : 'Input ditutup'}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
@@ -635,6 +847,8 @@ export function TeacherHomeView({
                         key={`${card.kelas}|${card.mapel_id}`}
                         card={card}
                         examCode={examCode}
+                        inputDibuka={pengaturan.input_dibuka}
+                        remidiDeadlineStatus={remidiDeadlineStatus}
                         showTeacherName={false}
                         showCpTp={showCpTp}
                         onClick={() => onSelectAssignment(card.kelas, card.mapel_id)}
@@ -674,6 +888,8 @@ export function TeacherHomeView({
                       key={`${card.kelas}|${card.mapel_id}`}
                       card={card}
                       examCode={examCode}
+                      inputDibuka={pengaturan.input_dibuka}
+                      remidiDeadlineStatus={remidiDeadlineStatus}
                       showTeacherName={true}
                       showCpTp={showCpTp}
                       onClick={() => onSelectAssignment(card.kelas, card.mapel_id)}
@@ -690,6 +906,8 @@ export function TeacherHomeView({
                   key={`${card.kelas}|${card.mapel_id}`}
                   card={card}
                   examCode={examCode}
+                  inputDibuka={pengaturan.input_dibuka}
+                  remidiDeadlineStatus={remidiDeadlineStatus}
                   showTeacherName={false}
                   showCpTp={showCpTp}
                   onClick={() => onSelectAssignment(card.kelas, card.mapel_id)}

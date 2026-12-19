@@ -12,7 +12,8 @@ export type ImportKind =
   | 'mapel'
   | 'identitas_siswa'
   | 'program_kelas'
-  | 'program_siswa';
+  | 'program_siswa'
+  | 'ekskul_anggota';
 
 interface Props {
   pengaturan?: PengaturanData;
@@ -65,6 +66,8 @@ export function AdminImportPanel({
   const [rawText, setRawText] = useState('');
   const [autoCreateKelas, setAutoCreateKelas] = useState(true);
   const [autoCreateKelasProgram, setAutoCreateKelasProgram] = useState(true);
+  const [autoCreateEkskul, setAutoCreateEkskul] = useState(true);
+  const [replaceEkskulMembers, setReplaceEkskulMembers] = useState(false);
   const [overwritePin, setOverwritePin] = useState(false);
   const [replaceMappings, setReplaceMappings] = useState(false);
   const [updateExistingMapel, setUpdateExistingMapel] = useState(true);
@@ -212,6 +215,43 @@ export function AdminImportPanel({
     };
   }, [parsed.headers]);
 
+  const ekskulAnggotaColumnLayout = useMemo(() => {
+    const normHeaders = parsed.headers.map(normalizeHeader);
+    const findOpt = (aliases: string[]) =>
+      normHeaders.length === 0 ? -1 : normHeaders.findIndex((h) => aliases.includes(h));
+
+    const nisnNamed = findOpt(['nisn']);
+    const kelasNamed = findOpt(['kelas', 'kelas reguler', 'rombel']);
+    const namaNamed = findOpt(['nama siswa', 'nama', 'nama peserta didik']);
+    const ekskulNamed = findOpt([
+      'ekstrakurikuler',
+      'ekskul',
+      'nama ekstrakurikuler',
+      'nama ekskul',
+      'kegiatan',
+    ]);
+
+    if (nisnNamed === -1 && kelasNamed === -1 && namaNamed === -1 && ekskulNamed === -1) {
+      return {
+        nisn: 0,
+        kelas: 1,
+        nama: 2,
+        ekskul: 3,
+        predikat: 4,
+        keterangan: 5,
+      };
+    }
+
+    return {
+      nisn: nisnNamed,
+      kelas: kelasNamed,
+      nama: namaNamed,
+      ekskul: ekskulNamed >= 0 ? ekskulNamed : 3,
+      predikat: findOpt(['predikat', 'nilai']),
+      keterangan: findOpt(['keterangan', 'catatan', 'deskripsi']),
+    };
+  }, [parsed.headers]);
+
   const mapelColumnLayout = useMemo(() => {
     const normHeaders = parsed.headers.map(normalizeHeader);
     const findOpt = (aliases: string[]) =>
@@ -291,7 +331,14 @@ export function AdminImportPanel({
   }, [parsed.headers]);
 
   const studentMatchPreview = useMemo(() => {
-    if (kind !== 'siswa_sas' && kind !== 'identitas_siswa' && kind !== 'program_siswa') return null;
+    if (
+      kind !== 'siswa_sas' &&
+      kind !== 'identitas_siswa' &&
+      kind !== 'program_siswa' &&
+      kind !== 'ekskul_anggota'
+    ) {
+      return null;
+    }
     if (parsed.rows.length === 0) return null;
 
     let countNisn = 0;
@@ -310,7 +357,11 @@ export function AdminImportPanel({
               ? programSiswaColumnLayout.nisn >= 0
                 ? normalizeNisnClient(cells[programSiswaColumnLayout.nisn])
                 : ''
-              : normalizeNisnClient(cells[identitasColumnLayout.nisn]);
+              : kind === 'ekskul_anggota'
+                ? ekskulAnggotaColumnLayout.nisn >= 0
+                  ? normalizeNisnClient(cells[ekskulAnggotaColumnLayout.nisn])
+                  : ''
+                : normalizeNisnClient(cells[identitasColumnLayout.nisn]);
         const kelasVal =
           kind === 'siswa_sas'
             ? (cells[siswaSasColumnLayout.kelasIdx] || '').trim()
@@ -318,7 +369,11 @@ export function AdminImportPanel({
               ? programSiswaColumnLayout.kelas >= 0
                 ? (cells[programSiswaColumnLayout.kelas] || '').trim()
                 : ''
-              : (cells[identitasColumnLayout.kelas] || '').trim();
+              : kind === 'ekskul_anggota'
+                ? ekskulAnggotaColumnLayout.kelas >= 0
+                  ? (cells[ekskulAnggotaColumnLayout.kelas] || '').trim()
+                  : ''
+                : (cells[identitasColumnLayout.kelas] || '').trim();
         const namaVal =
           kind === 'siswa_sas'
             ? (cells[siswaSasColumnLayout.namaIdx] || '').trim()
@@ -326,7 +381,11 @@ export function AdminImportPanel({
               ? programSiswaColumnLayout.nama >= 0
                 ? (cells[programSiswaColumnLayout.nama] || '').trim()
                 : ''
-              : (cells[identitasColumnLayout.nama] || '').trim();
+              : kind === 'ekskul_anggota'
+                ? ekskulAnggotaColumnLayout.nama >= 0
+                  ? (cells[ekskulAnggotaColumnLayout.nama] || '').trim()
+                  : ''
+                : (cells[identitasColumnLayout.nama] || '').trim();
 
         const byNisn = nisnVal ? studentLookup.byNisn.get(nisnVal) : undefined;
         if (byNisn) {
@@ -341,7 +400,7 @@ export function AdminImportPanel({
           countNama++;
           return {status: 'nama', matchedName: `${byNama.nama} (${byNama.kelas})`};
         }
-        if (kind === 'program_siswa') {
+        if (kind === 'program_siswa' || kind === 'ekskul_anggota') {
           countNotFound++;
           return {status: 'tidak_ditemukan'};
         }
@@ -357,6 +416,7 @@ export function AdminImportPanel({
     siswaSasColumnLayout,
     identitasColumnLayout,
     programSiswaColumnLayout,
+    ekskulAnggotaColumnLayout,
     studentLookup,
   ]);
 
@@ -418,6 +478,15 @@ export function AdminImportPanel({
           'NISN\tKelas\tNama Siswa\tProgram Utama\tKelas Program Utama\tKelas KANVAS',
           '0123456789\t7A\tAhmad Fauzi\tKitab Kuning\tTahsin\tDasar',
           '0123456790\t7A\tSiti Aminah\tTahfizh\tJuz 30\tLanjutan',
+        ].join('\n')
+      );
+    } else if (kind === 'ekskul_anggota') {
+      setRawText(
+        [
+          'NISN\tKelas\tNama Siswa\tEkstrakurikuler',
+          '0123456789\t7A\tAhmad Fauzi\tFutsal',
+          '0123456789\t7A\tAhmad Fauzi\tKaligrafi',
+          '0123456790\t7A\tSiti Aminah\tPramuka, Paduan Suara',
         ].join('\n')
       );
     } else {
@@ -588,6 +657,42 @@ export function AdminImportPanel({
         setResultMsg(msg);
         setErrorList(res.errors);
         toast.success(msg);
+      } else if (kind === 'ekskul_anggota') {
+        const cols = ekskulAnggotaColumnLayout;
+        const getCol = (cells: string[], idx: number) => (idx >= 0 ? cells[idx] || '' : '');
+        const payloadRows = parsed.rows.map((cells) => ({
+          nisn: getCol(cells, cols.nisn),
+          kelas: getCol(cells, cols.kelas),
+          nama: getCol(cells, cols.nama),
+          ekskul: getCol(cells, cols.ekskul),
+          predikat: getCol(cells, cols.predikat),
+          keterangan: getCol(cells, cols.keterangan),
+        }));
+        const res = await apiFetch<{
+          matched_by_nisn: number;
+          matched_by_name: number;
+          updated_students: number;
+          total_memberships: number;
+          inserted: number;
+          updated: number;
+          removed: number;
+          created_ekskul: number;
+          errors: string[];
+        }>('/api/admin/import/ekskul-anggota', {
+          method: 'POST',
+          body: JSON.stringify({
+            rows: payloadRows,
+            autoCreateEkskul,
+            replaceMembers: replaceEkskulMembers,
+          }),
+        });
+        const extraEk =
+          res.created_ekskul > 0 ? `, ${res.created_ekskul} ekskul baru didaftarkan` : '';
+        const removedMsg = res.removed > 0 ? `, ${res.removed} anggota lama dihapus` : '';
+        const msg = `Selesai: ${res.total_memberships} keanggotaan ekskul untuk ${res.updated_students} siswa diproses (${res.inserted} baru, ${res.updated} tetap/diperbarui${removedMsg}${extraEk}).`;
+        setResultMsg(msg);
+        setErrorList(res.errors);
+        toast.success(msg);
       } else {
         const cols = identitasColumnLayout;
         const payloadRows = parsed.rows.map((cells) => ({
@@ -647,6 +752,7 @@ export function AdminImportPanel({
     pemetaan: 'Impor TSV Pemetaan Guru - Kelas - Mapel',
     program_kelas: 'Impor TSV Daftar Kelas Program Unggulan',
     program_siswa: 'Impor TSV Pemetaan Program Unggulan Siswa',
+    ekskul_anggota: 'Impor TSV Daftar Anggota Ekstrakurikuler',
   };
 
   return (
@@ -774,6 +880,17 @@ export function AdminImportPanel({
               </span>
             </span>
           )}
+          {kind === 'ekskul_anggota' && (
+            <span>
+              <strong>Format Kolom:</strong>{' '}
+              <code className="font-mono">
+                NISN [Tab] Kelas [Tab] Nama Siswa [Tab] Ekstrakurikuler
+              </code>
+              <span className="block mt-1 text-slate-500">
+                Pencocokan memprioritaskan <strong>NISN</strong> (fallback Kelas + Nama). Siswa yang ikut lebih dari 1 ekskul dapat ditulis dalam beberapa baris atau dipisahkan tanda koma (mis. <code className="font-mono">Pramuka, Futsal</code>). Nilai predikat &amp; keterangan yang sudah diisi Pembina tetap aman jika kolom predikat/keterangan tidak disertakan.
+              </span>
+            </span>
+          )}
         </div>
 
         <textarea
@@ -811,6 +928,50 @@ export function AdminImportPanel({
               />
               <span>Daftarkan otomatis kelas program yang belum ada ke master Program Unggulan</span>
             </label>
+          )}
+          {kind === 'ekskul_anggota' && (
+            <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoCreateEkskul}
+                  onChange={(e) => setAutoCreateEkskul(e.target.checked)}
+                  className="w-4 h-4 accent-teal-700"
+                />
+                <span>Buat master ekstrakurikuler baru otomatis jika belum ada</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={replaceEkskulMembers}
+                  onChange={(e) => setReplaceEkskulMembers(e.target.checked)}
+                  className="w-4 h-4 accent-teal-700"
+                />
+                <span>Ganti daftar anggota lama pada ekstrakurikuler yang ada di file impor</span>
+              </label>
+            </div>
+          )}
+          {kind === 'ekskul_anggota' && (
+            <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoCreateEkskul}
+                  onChange={(e) => setAutoCreateEkskul(e.target.checked)}
+                  className="w-4 h-4 accent-teal-700"
+                />
+                <span>Buat master ekstrakurikuler baru otomatis jika belum ada</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={replaceEkskulMembers}
+                  onChange={(e) => setReplaceEkskulMembers(e.target.checked)}
+                  className="w-4 h-4 accent-teal-700"
+                />
+                <span>Ganti daftar anggota lama pada ekstrakurikuler yang ada di file impor</span>
+              </label>
+            </div>
           )}
           {kind === 'guru' && (
             <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -865,7 +1026,7 @@ export function AdminImportPanel({
                     Cocok Nama: {studentMatchPreview.countNama}
                   </span>
                   <span aria-hidden="true" className="text-slate-300">·</span>
-                  {kind === 'program_siswa' ? (
+                  {kind === 'program_siswa' || kind === 'ekskul_anggota' ? (
                     <span className="font-medium text-red-700">
                       Tidak Ditemukan: {studentMatchPreview.countNotFound}
                     </span>
@@ -892,23 +1053,29 @@ export function AdminImportPanel({
             </button>
           </div>
 
-          {studentMatchPreview && kind === 'program_siswa' && studentMatchPreview.countNotFound > 0 && (
-            <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-              <span>
-                Terdapat <strong>{studentMatchPreview.countNotFound} baris</strong> yang tidak cocok dengan siswa terdaftar (via NISN maupun Kelas+Nama) dan akan dilewati saat impor.
-              </span>
-            </div>
-          )}
+          {studentMatchPreview &&
+            (kind === 'program_siswa' || kind === 'ekskul_anggota') &&
+            studentMatchPreview.countNotFound > 0 && (
+              <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  Terdapat <strong>{studentMatchPreview.countNotFound} baris</strong> yang tidak cocok dengan siswa terdaftar (via NISN maupun Kelas+Nama) dan akan dilewati saat impor.
+                </span>
+              </div>
+            )}
 
-          {studentMatchPreview && kind !== 'program_siswa' && studentMatchPreview.countBaru > 0 && existingSiswa.length > 0 && (
-            <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-              <span>
-                Terdapat <strong>{studentMatchPreview.countBaru} baris</strong> yang tidak ditemukan berdasarkan NISN maupun Kelas+Nama dan akan ditambahkan sebagai siswa baru. Periksa kembali jika hanya ingin memperbarui data siswa lama.
-              </span>
-            </div>
-          )}
+          {studentMatchPreview &&
+            kind !== 'program_siswa' &&
+            kind !== 'ekskul_anggota' &&
+            studentMatchPreview.countBaru > 0 &&
+            existingSiswa.length > 0 && (
+              <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  Terdapat <strong>{studentMatchPreview.countBaru} baris</strong> yang tidak ditemukan berdasarkan NISN maupun Kelas+Nama dan akan ditambahkan sebagai siswa baru. Periksa kembali jika hanya ingin memperbarui data siswa lama.
+                </span>
+              </div>
+            )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-[11px] sm:text-xs">

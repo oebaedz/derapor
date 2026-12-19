@@ -47,6 +47,9 @@ const RaporWaliView = lazy(() =>
 const KanvasInputView = lazy(() =>
   import('./components/KanvasInputView').then((m) => ({default: m.KanvasInputView}))
 );
+const EkskulInputView = lazy(() =>
+  import('./components/EkskulInputView').then((m) => ({default: m.EkskulInputView}))
+);
 
 type MainNavTab = 'dasbor' | 'input' | 'leger' | 'rapor_wali' | 'admin';
 
@@ -54,6 +57,7 @@ interface RouteState {
   tab: MainNavTab;
   inputTarget: {kelas: string; mapelId: string} | null;
   kanvasTarget?: {programKelasId: string} | null;
+  ekskulTarget?: {ekskulId: string} | null;
   legerSubTab?: 'leger' | 'kelengkapan';
   legerKelas?: string;
   raporSubTab?: 'isian' | 'cetak';
@@ -69,10 +73,12 @@ function parseRouteFromLocation(): RouteState {
     const kelas = params.get('kelas');
     const mapelId = params.get('mapelId');
     const kanvas = params.get('kanvas');
+    const ekskul = params.get('ekskul');
     return {
       tab: 'input',
       inputTarget: kelas && mapelId ? {kelas, mapelId} : null,
       kanvasTarget: !kelas && !mapelId && kanvas ? {programKelasId: kanvas} : null,
+      ekskulTarget: !kelas && !mapelId && !kanvas && ekskul ? {ekskulId: ekskul} : null,
     };
   }
   if (path === '/leger') {
@@ -116,6 +122,12 @@ function buildUrlFromRoute(route: RouteState): string {
     if (route.kanvasTarget) {
       const q = new URLSearchParams({
         kanvas: route.kanvasTarget.programKelasId,
+      });
+      return `/input?${q.toString()}`;
+    }
+    if (route.ekskulTarget) {
+      const q = new URLSearchParams({
+        ekskul: route.ekskulTarget.ekskulId,
       });
       return `/input?${q.toString()}`;
     }
@@ -818,7 +830,8 @@ export default function App() {
                   navigate(
                     {tab: item.id, inputTarget: null},
                     false,
-                    item.id === 'input' && Boolean(selectedInputTarget || route.kanvasTarget)
+                    item.id === 'input' &&
+                      Boolean(selectedInputTarget || route.kanvasTarget || route.ekskulTarget)
                       ? {restoreRouteScroll: true}
                       : undefined
                   )
@@ -943,7 +956,7 @@ export default function App() {
                 navKey={activeNavKey}
                 onBack={() =>
                   navigate(
-                    {tab: 'input', inputTarget: null, kanvasTarget: null},
+                    {tab: 'input', inputTarget: null, kanvasTarget: null, ekskulTarget: null},
                     false,
                     {restoreRouteScroll: true}
                   )
@@ -958,7 +971,23 @@ export default function App() {
                   navKey={activeNavKey}
                   onBack={() =>
                     navigate(
-                      {tab: 'input', inputTarget: null, kanvasTarget: null},
+                      {tab: 'input', inputTarget: null, kanvasTarget: null, ekskulTarget: null},
+                      false,
+                      {restoreRouteScroll: true}
+                    )
+                  }
+                  onUnsavedChange={handleUnsavedChange}
+                />
+              </Suspense>
+            ) : route.ekskulTarget ? (
+              <Suspense fallback={<LazyViewFallback />}>
+                <EkskulInputView
+                  key={`${user.id}-ekskul-${route.ekskulTarget.ekskulId}`}
+                  ekskulId={route.ekskulTarget.ekskulId}
+                  navKey={activeNavKey}
+                  onBack={() =>
+                    navigate(
+                      {tab: 'input', inputTarget: null, kanvasTarget: null, ekskulTarget: null},
                       false,
                       {restoreRouteScroll: true}
                     )
@@ -973,10 +1002,28 @@ export default function App() {
                 pengaturan={pengaturan}
                 navKey={activeNavKey}
                 onSelectAssignment={(kelas, mapelId) =>
-                  navigate({tab: 'input', inputTarget: {kelas, mapelId}, kanvasTarget: null})
+                  navigate({
+                    tab: 'input',
+                    inputTarget: {kelas, mapelId},
+                    kanvasTarget: null,
+                    ekskulTarget: null,
+                  })
                 }
                 onSelectKanvas={(programKelasId) =>
-                  navigate({tab: 'input', inputTarget: null, kanvasTarget: {programKelasId}})
+                  navigate({
+                    tab: 'input',
+                    inputTarget: null,
+                    kanvasTarget: {programKelasId},
+                    ekskulTarget: null,
+                  })
+                }
+                onSelectEkskul={(ekskulId) =>
+                  navigate({
+                    tab: 'input',
+                    inputTarget: null,
+                    kanvasTarget: null,
+                    ekskulTarget: {ekskulId},
+                  })
                 }
                 onOpenLegerKelas={(kelas) =>
                   navigate({tab: 'leger', legerSubTab: 'leger', inputTarget: null, legerKelas: kelas})
@@ -1100,7 +1147,8 @@ export default function App() {
                   navigate(
                     {tab: item.id, inputTarget: null},
                     false,
-                    item.id === 'input' && Boolean(selectedInputTarget || route.kanvasTarget)
+                    item.id === 'input' &&
+                      Boolean(selectedInputTarget || route.kanvasTarget || route.ekskulTarget)
                       ? {restoreRouteScroll: true}
                       : undefined
                   )

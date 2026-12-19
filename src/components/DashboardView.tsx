@@ -1,7 +1,7 @@
 import {ArrowRight, CalendarClock, CheckCircle2, ClipboardList, Lock, Table2} from 'lucide-react';
 import {useEffect, useState} from 'react';
 import {apiFetchCached, getApiCache} from '../lib/api';
-import {getMapelDeadlineStatus} from '../lib/deadline';
+import {getMapelDeadlineStatus, getRemidiDeadlineStatus} from '../lib/deadline';
 import {getExamShortCode} from '../lib/examLabel';
 import {hasPermission} from '../lib/permissions';
 import type {DashboardData, PengaturanData, SessionUser} from '../types';
@@ -86,6 +86,10 @@ export function DashboardView({
   const pengaturan = fetchedPengaturan || pengaturanProp;
   const examCode = getExamShortCode(pengaturan.judul_sumatif);
   const cpTpAktif = pengaturan.input_cp_tp_dibuka ?? true;
+  const remidiDeadlineStatus = getRemidiDeadlineStatus(
+    pengaturan.deadline_remidi,
+    pengaturan.input_remidi_dibuka ?? true
+  );
   const showCpTp = user.role === 'admin' || cpTpAktif;
   const canOpenAdminArea =
     user.role === 'admin' ||
@@ -233,7 +237,24 @@ export function DashboardView({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4">
-          <div className="text-[11px] sm:text-xs font-medium text-slate-500">Perlu Remidi</div>
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="text-[11px] sm:text-xs font-medium text-slate-500">Perlu Remidi</div>
+            {remidiDeadlineStatus.has_deadline && (
+              <span
+                title={remidiDeadlineStatus.detail_text}
+                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none shrink-0 ${
+                  remidiDeadlineStatus.tone === 'rose'
+                    ? 'border-rose-200 bg-rose-50 text-rose-700'
+                    : remidiDeadlineStatus.tone === 'amber'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                <span>{remidiDeadlineStatus.short_badge}</span>
+              </span>
+            )}
+          </div>
           <div
             className={`mt-1 font-mono text-xl sm:text-2xl font-bold tabular-nums ${
               summary.total_remidi > 0 ? 'text-red-700' : 'text-slate-900'
@@ -242,7 +263,9 @@ export function DashboardView({
             {summary.total_remidi}
           </div>
           <div className="mt-2 text-[10px] sm:text-[11px] text-slate-500 leading-snug">
-            Nilai akhir di bawah KKM dari data yang sudah terbit
+            {remidiDeadlineStatus.has_deadline
+              ? remidiDeadlineStatus.detail_text
+              : 'Nilai akhir di bawah KKM dari data yang sudah terbit'}
           </div>
         </div>
       </div>

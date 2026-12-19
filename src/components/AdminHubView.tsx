@@ -43,6 +43,8 @@ import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {formatTanggalIndo, toDateInputValue} from '../lib/dateFormat';
 import {
   getMapelDeadlineStatus,
+  getRemidiDeadlineStatus,
+  getWibDateTimePreset,
   normalizeDateInput,
   normalizeDeadlineInput,
   suggestDeadlineFromExamDate,
@@ -75,6 +77,7 @@ import type {
   SiswaIdentitas,
   UserRole,
 } from '../types';
+import {AdminEkskulPanel} from './AdminEkskulPanel';
 import {AdminImportPanel} from './AdminImportPanel';
 import {AdminProgramPanel} from './AdminProgramPanel';
 import {AdminWahaPanel} from './AdminWahaPanel';
@@ -96,6 +99,7 @@ type AdminSubTab =
   | 'siswa'
   | 'kelas_mapel'
   | 'program'
+  | 'ekskul'
   | 'akun'
   | 'pemetaan'
   | 'waha'
@@ -107,6 +111,7 @@ const VALID_ADMIN_TABS: AdminSubTab[] = [
   'siswa',
   'kelas_mapel',
   'program',
+  'ekskul',
   'akun',
   'pemetaan',
   'waha',
@@ -141,7 +146,7 @@ type AdminGroupTab = 'akademik' | 'program' | 'guru' | 'pengaturan';
 
 function getAdminGroupForTab(subTab: AdminSubTab): AdminGroupTab {
   if (subTab === 'siswa' || subTab === 'kelas_mapel') return 'akademik';
-  if (subTab === 'program') return 'program';
+  if (subTab === 'program' || subTab === 'ekskul') return 'program';
   if (subTab === 'akun' || subTab === 'pemetaan') return 'guru';
   return 'pengaturan';
 }
@@ -289,6 +294,9 @@ export function AdminHubView({
   const [nipKepsek, setNipKepsek] = useState(pengaturan.nip_kepsek || '');
   const [savingProfil, setSavingProfil] = useState(false);
   const [togglingSwitch, setTogglingSwitch] = useState<string | null>(null);
+  const [deadlineRemidiDraft, setDeadlineRemidiDraft] = useState(() =>
+    normalizeDeadlineInput(pengaturan.deadline_remidi)
+  );
 
   // Siswa Tab state
   const [siswaFilterKelas, setSiswaFilterKelas] = useState(resolvedAdminUi.siswaFilterKelas);
@@ -410,6 +418,7 @@ export function AdminHubView({
     setTanggalRapor(pengaturan.tanggal_rapor || '26 Desember 2026');
     setNamaKepsek(pengaturan.nama_kepsek || 'SUCI MULYANA, S.Pd., M.M.');
     setNipKepsek(pengaturan.nip_kepsek || '');
+    setDeadlineRemidiDraft(normalizeDeadlineInput(pengaturan.deadline_remidi));
     const syncedRoleAccess = normalizeRoleAccessMatrix(pengaturan.akses_peran);
     lastConfirmedRoleAccessRef.current = syncedRoleAccess;
     roleAccessLatestRef.current = syncedRoleAccess;
@@ -753,6 +762,53 @@ export function AdminHubView({
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal mengubah status input.');
+    } finally {
+      setTogglingSwitch(null);
+    }
+  };
+
+  const handleToggleRemidi = async () => {
+    if (readOnly || togglingSwitch) return;
+    const nextValue = !(pengaturan.input_remidi_dibuka ?? true);
+    setTogglingSwitch('input_remidi_dibuka');
+    try {
+      const res = await apiFetch<{pengaturan: PengaturanData}>('/api/admin/pengaturan', {
+        method: 'PATCH',
+        body: JSON.stringify({input_remidi_dibuka: nextValue}),
+      });
+      onPengaturanChanged(res.pengaturan);
+      toast.success(
+        res.pengaturan.input_remidi_dibuka
+          ? 'Input nilai remidi sekarang DIBUKA.'
+          : 'Input nilai remidi sekarang DITUTUP.'
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal mengubah status input remidi.');
+    } finally {
+      setTogglingSwitch(null);
+    }
+  };
+
+  const handleSaveDeadlineRemidi = async (nextValueRaw: string) => {
+    if (readOnly || togglingSwitch) return;
+    const normalized = normalizeDeadlineInput(nextValueRaw);
+    setTogglingSwitch('deadline_remidi');
+    try {
+      const res = await apiFetch<{pengaturan: PengaturanData}>('/api/admin/pengaturan', {
+        method: 'PATCH',
+        body: JSON.stringify({deadline_remidi: normalized}),
+      });
+      onPengaturanChanged(res.pengaturan);
+      setDeadlineRemidiDraft(normalizeDeadlineInput(res.pengaturan.deadline_remidi));
+      toast.success(
+        normalized
+          ? 'Pengingat deadline remidi berhasil disimpan (penutupan tetap manual).'
+          : 'Pengingat deadline remidi dihapus.'
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal menyimpan pengingat deadline remidi.'
+      );
     } finally {
       setTogglingSwitch(null);
     }
@@ -1624,6 +1680,37 @@ export function AdminHubView({
           </span>
           <span aria-hidden="true" className="text-slate-300">·</span>
           <span>
+            Input Remidi:{' '}
+            <strong
+              className={
+                (pengaturan.input_remidi_dibuka ?? true) ? 'text-teal-700' : 'text-amber-700'
+              }
+            >
+              {(pengaturan.input_remidi_dibuka ?? true) ? 'DIBUKA' : 'DITUTUP'}
+            </strong>
+            {(() => {
+              const remSt = getRemidiDeadlineStatus(
+                pengaturan.deadline_remidi,
+                pengaturan.input_remidi_dibuka ?? true
+              );
+              if (!remSt.has_deadline) return null;
+              return (
+                <span
+                  className={`ml-1 font-medium ${
+                    remSt.tone === 'rose'
+                      ? 'text-rose-700'
+                      : remSt.tone === 'amber'
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
+                  }`}
+                >
+                  ({remSt.short_badge})
+                </span>
+              );
+            })()}
+          </span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span>
             Menu CP/TP:{' '}
             <strong
               className={
@@ -1678,7 +1765,7 @@ export function AdminHubView({
               ]
             : []),
           ...(isBroadViewer
-            ? [{id: 'program' as const, label: 'Program Unggulan', defaultTab: 'program' as const}]
+            ? [{id: 'program' as const, label: 'Program & Ekskul', defaultTab: 'program' as const}]
             : []),
           ...(isBroadViewer
             ? [{id: 'guru' as const, label: 'Guru & Pemetaan', defaultTab: 'akun' as const}]
@@ -1707,6 +1794,12 @@ export function AdminHubView({
                 ]
               : []),
           ],
+          program: isBroadViewer
+            ? [
+                {id: 'program', label: 'Program Unggulan'},
+                {id: 'ekskul', label: 'Ekstrakurikuler'},
+              ]
+            : undefined,
           guru: isBroadViewer
             ? [
                 {id: 'akun', label: `Akun Guru (${profiles.length})`},
@@ -2111,6 +2204,28 @@ export function AdminHubView({
         />
       )}
 
+      {tab === 'ekskul' && (
+        <AdminEkskulPanel
+          pengaturan={pengaturan}
+          readOnly={readOnly}
+          activeKelasList={activeKelasList}
+          allSiswa={siswaList}
+          profiles={profiles}
+          onDataChanged={() => void loadAll()}
+        />
+      )}
+
+      {tab === 'ekskul' && (
+        <AdminEkskulPanel
+          pengaturan={pengaturan}
+          readOnly={readOnly}
+          activeKelasList={activeKelasList}
+          allSiswa={siswaList}
+          profiles={profiles}
+          onDataChanged={() => void loadAll()}
+        />
+      )}
+
       {tab === 'waha' && (
         <AdminWahaPanel
           pengaturan={pengaturan}
@@ -2473,6 +2588,30 @@ export function AdminHubView({
               </div>
             </div>
 
+            {pengaturan.remidi_switch_migration_required && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] sm:text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  Kolom <code className="font-mono font-semibold">input_remidi_dibuka</code> belum ada di tabel{' '}
+                  <code className="font-mono">smf_pengaturan</code>. Jalankan{' '}
+                  <code className="font-mono font-semibold">supabase/migrations/20261218_saklar_remidi.sql</code>{' '}
+                  di Supabase SQL Editor agar status saklar Input Remidi dapat disimpan.
+                </div>
+              </div>
+            )}
+
+            {pengaturan.deadline_remidi_migration_required && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] sm:text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  Kolom <code className="font-mono font-semibold">deadline_remidi</code> belum ada di tabel{' '}
+                  <code className="font-mono">smf_pengaturan</code>. Jalankan{' '}
+                  <code className="font-mono font-semibold">supabase/migrations/20261218_deadline_remidi.sql</code>{' '}
+                  di Supabase SQL Editor agar pengingat deadline remidi dapat disimpan.
+                </div>
+              </div>
+            )}
+
             {pengaturan.cp_tp_migration_required && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] sm:text-xs text-amber-900 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
@@ -2544,7 +2683,174 @@ export function AdminHubView({
                 )}
               </div>
 
-              {/* 2. Saklar Menu Input CP/TP */}
+              {/* 2. Saklar Input Nilai Remidi */}
+              {(() => {
+                const remidiDibuka = pengaturan.input_remidi_dibuka ?? true;
+                const savedDeadline = normalizeDeadlineInput(pengaturan.deadline_remidi);
+                const draftDeadline = normalizeDeadlineInput(deadlineRemidiDraft);
+                const isDeadlineDirty = draftDeadline !== savedDeadline;
+                const remidiDeadlineStatus = getRemidiDeadlineStatus(savedDeadline, remidiDibuka);
+                const remidiBadgeClass =
+                  remidiDeadlineStatus.tone === 'rose'
+                    ? 'border-rose-200 bg-rose-50 text-rose-700'
+                    : remidiDeadlineStatus.tone === 'amber'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700';
+
+                return (
+                  <div
+                    className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 transition-colors ${
+                      remidiDibuka
+                        ? 'border-teal-200 bg-teal-50/40'
+                        : 'border-amber-200 bg-amber-50/40'
+                    }`}
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-900">
+                            {remidiDibuka ? (
+                              <LockOpen className="w-4 h-4 text-teal-700 shrink-0" />
+                            ) : (
+                              <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                            )}
+                            <span>Input Nilai Remidi</span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-slate-600 leading-relaxed">
+                            Mengontrol periode input nilai remidi (tutup &amp; buka kembali manual).
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${
+                            remidiDibuka ? 'bg-teal-700 text-white' : 'bg-amber-600 text-white'
+                          }`}
+                        >
+                          {remidiDibuka ? 'Dibuka' : 'Ditutup'}
+                        </span>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200/70 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="deadline-remidi-input"
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-600"
+                          >
+                            <CalendarClock className="w-3 h-3 text-slate-500" />
+                            <span>Pengingat Deadline (WIB)</span>
+                          </label>
+                          {remidiDeadlineStatus.has_deadline && (
+                            <span
+                              className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${remidiBadgeClass}`}
+                            >
+                              {remidiDeadlineStatus.short_badge}
+                            </span>
+                          )}
+                        </div>
+                        {!readOnly ? (
+                          <>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                id="deadline-remidi-input"
+                                type="datetime-local"
+                                value={deadlineRemidiDraft}
+                                disabled={togglingSwitch !== null}
+                                onChange={(e) => setDeadlineRemidiDraft(e.target.value)}
+                                className="min-w-0 flex-1 h-8 px-2 rounded-lg border border-slate-300 bg-white text-[11px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-700"
+                              />
+                              {isDeadlineDirty && (
+                                <button
+                                  type="button"
+                                  disabled={togglingSwitch !== null}
+                                  onClick={() => void handleSaveDeadlineRemidi(deadlineRemidiDraft)}
+                                  className="h-8 px-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold shrink-0 cursor-pointer disabled:opacity-60"
+                                >
+                                  Simpan
+                                </button>
+                              )}
+                              {(deadlineRemidiDraft || savedDeadline) && (
+                                <button
+                                  type="button"
+                                  disabled={togglingSwitch !== null}
+                                  onClick={() => {
+                                    setDeadlineRemidiDraft('');
+                                    if (savedDeadline) void handleSaveDeadlineRemidi('');
+                                  }}
+                                  title="Hapus pengingat deadline"
+                                  className="h-8 w-8 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-600 inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-60"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={togglingSwitch !== null}
+                                onClick={() => {
+                                  const preset = getWibDateTimePreset(0, '23:59');
+                                  setDeadlineRemidiDraft(preset);
+                                  void handleSaveDeadlineRemidi(preset);
+                                }}
+                                className="px-2 py-0.5 rounded-md border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-semibold cursor-pointer disabled:opacity-60"
+                              >
+                                Hari ini 23:59
+                              </button>
+                              <button
+                                type="button"
+                                disabled={togglingSwitch !== null}
+                                onClick={() => {
+                                  const preset = getWibDateTimePreset(1, '23:59');
+                                  setDeadlineRemidiDraft(preset);
+                                  void handleSaveDeadlineRemidi(preset);
+                                }}
+                                className="px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[10px] font-semibold cursor-pointer disabled:opacity-60"
+                              >
+                                Besok 23:59
+                              </button>
+                            </div>
+                            <p className="text-[10px] text-slate-500 leading-snug">
+                              Hanya badge pengingat — tidak menutup otomatis.
+                            </p>
+                          </>
+                        ) : (
+                          <div className="text-[11px] text-slate-600">
+                            {remidiDeadlineStatus.has_deadline
+                              ? remidiDeadlineStatus.detail_text
+                              : 'Belum ada pengingat deadline remidi.'}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        disabled={togglingSwitch !== null}
+                        onClick={() => void handleToggleRemidi()}
+                        className={`w-full min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                          remidiDibuka
+                            ? 'bg-amber-600 text-white hover:bg-amber-700'
+                            : 'bg-teal-700 text-white hover:bg-teal-800'
+                        }`}
+                      >
+                        {remidiDibuka ? (
+                          <>
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Tutup Input Remidi</span>
+                          </>
+                        ) : (
+                          <>
+                            <LockOpen className="w-3.5 h-3.5" />
+                            <span>Buka Input Remidi</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* 3. Saklar Menu Input CP/TP */}
               {(() => {
                 const cpTpAktif = pengaturan.input_cp_tp_dibuka ?? true;
                 return (

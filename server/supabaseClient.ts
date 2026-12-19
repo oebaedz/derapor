@@ -15,6 +15,8 @@ export const SB_TABLES = {
   rapor_program: 'smf_rapor_program',
   program_kelas: 'smf_program_kelas',
   mentor_kanvas: 'smf_mentor_kanvas',
+  ekskul: 'smf_ekskul',
+  pembina_ekskul: 'smf_pembina_ekskul',
   rapor_ekskul: 'smf_rapor_ekskul',
   rapor_catatan: 'smf_rapor_catatan',
   tujuan_pembelajaran: 'smf_tujuan_pembelajaran',

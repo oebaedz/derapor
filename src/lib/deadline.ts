@@ -201,3 +201,115 @@ export function getMapelDeadlineStatus(
     tone: 'emerald',
   };
 }
+
+export function getWibDateTimePreset(offsetDays = 0, timeStr = '23:59', nowMs = Date.now()): string {
+  const shifted = new Date(nowMs + WIB_OFFSET_MS);
+  const utc = new Date(
+    Date.UTC(
+      shifted.getUTCFullYear(),
+      shifted.getUTCMonth(),
+      shifted.getUTCDate() + offsetDays
+    )
+  );
+  const yy = utc.getUTCFullYear();
+  const mm = String(utc.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(utc.getUTCDate()).padStart(2, '0');
+  const cleanTime = /^\d{2}:\d{2}$/.test(timeStr) ? timeStr : '23:59';
+  return `${yy}-${mm}-${dd}T${cleanTime}`;
+}
+
+export function getRemidiDeadlineStatus(
+  deadlineRawInput?: string | null,
+  inputRemidiDibuka = true,
+  nowMs = Date.now()
+): MapelDeadlineStatus {
+  const deadlineRaw = normalizeDeadlineInput(deadlineRawInput);
+  const deadlineLabel = formatShortWibDateTime(deadlineRaw);
+
+  if (!inputRemidiDibuka || !deadlineRaw) {
+    return {
+      has_deadline: false,
+      is_expired: false,
+      is_urgent: false,
+      tanggal_ujian_label: '',
+      deadline_label: deadlineLabel,
+      short_badge: '',
+      detail_text: '',
+      tone: 'neutral',
+    };
+  }
+
+  const deadlineMs = parseWibDeadlineMs(deadlineRaw);
+  if (deadlineMs === null) {
+    return {
+      has_deadline: false,
+      is_expired: false,
+      is_urgent: false,
+      tanggal_ujian_label: '',
+      deadline_label: deadlineLabel,
+      short_badge: '',
+      detail_text: '',
+      tone: 'neutral',
+    };
+  }
+
+  const diffMs = deadlineMs - nowMs;
+  if (diffMs < 0) {
+    return {
+      has_deadline: true,
+      is_expired: true,
+      is_urgent: true,
+      tanggal_ujian_label: '',
+      deadline_label: deadlineLabel,
+      short_badge: 'Lewat · Segera Input',
+      detail_text: `Batas remidi lewat (${deadlineLabel}) — masih dibuka sementara`,
+      tone: 'rose',
+    };
+  }
+
+  const nowDayIdx = getWibCalendarDayIndex(nowMs);
+  const deadlineDayIdx = getWibCalendarDayIndex(deadlineMs);
+  const dayDiff = deadlineDayIdx - nowDayIdx;
+
+  if (dayDiff === 0) {
+    const hoursLeft = Math.max(0, Math.floor(diffMs / 3_600_000));
+    const minsLeft = Math.max(1, Math.floor((diffMs % 3_600_000) / 60_000));
+    const badge =
+      hoursLeft >= 1 ? `Batas Hari Ini · ${hoursLeft}j` : `Batas Hari Ini · ${minsLeft}m`;
+    return {
+      has_deadline: true,
+      is_expired: false,
+      is_urgent: true,
+      tanggal_ujian_label: '',
+      deadline_label: deadlineLabel,
+      short_badge: badge,
+      detail_text: `Batas input remidi hari ini pukul ${deadlineRaw.slice(11)} WIB`,
+      tone: 'amber',
+    };
+  }
+
+  if (dayDiff === 1) {
+    return {
+      has_deadline: true,
+      is_expired: false,
+      is_urgent: true,
+      tanggal_ujian_label: '',
+      deadline_label: deadlineLabel,
+      short_badge: 'Batas Besok',
+      detail_text: `Batas input remidi besok (${deadlineLabel})`,
+      tone: 'amber',
+    };
+  }
+
+  return {
+    has_deadline: true,
+    is_expired: false,
+    is_urgent: false,
+    tanggal_ujian_label: '',
+    deadline_label: deadlineLabel,
+    short_badge: `Sisa ${dayDiff} Hari`,
+    detail_text: `Batas input remidi: ${deadlineLabel}`,
+    tone: 'emerald',
+  };
+}
+

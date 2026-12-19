@@ -20,6 +20,7 @@ export const PERMISSION_KEYS: PermissionKey[] = [
   'rapor.isi_non_mapel',
   'rapor.cetak',
   'rapor.edit_identitas',
+  'ekskul.edit_own',
   'monitoring.kelengkapan_all',
   'admin.kelola_deadline',
 ];
@@ -117,12 +118,17 @@ export const PERMISSION_GROUPS: PermissionGroupDefinition[] = [
   },
   {
     id: 'rapor',
-    title: 'Rapor & Identitas Siswa',
+    title: 'Rapor, Ekskul & Identitas Siswa',
     items: [
       {
         key: 'rapor.isi_non_mapel',
         label: 'Isi Data Rapor Wali Kelas',
-        description: 'Mengisi 8 Dimensi Profil, Program Unggulan, Ekskul, Absensi & Catatan Wali.',
+        description: 'Mengisi 8 Dimensi Profil, Program Unggulan, Absensi & Catatan Wali.',
+      },
+      {
+        key: 'ekskul.edit_own',
+        label: 'Edit Nilai Ekstrakurikuler Diampu',
+        description: 'Mengisi predikat dan keterangan ekstrakurikuler yang diampu sebagai Pembina.',
       },
       {
         key: 'rapor.cetak',
@@ -167,6 +173,7 @@ export const DEFAULT_ROLE_ACCESS: RoleAccessMatrix = {
     'rapor.isi_non_mapel': false,
     'rapor.cetak': false,
     'rapor.edit_identitas': false,
+    'ekskul.edit_own': true,
     'monitoring.kelengkapan_all': false,
     'admin.kelola_deadline': false,
   },
@@ -182,6 +189,7 @@ export const DEFAULT_ROLE_ACCESS: RoleAccessMatrix = {
     'rapor.isi_non_mapel': true,
     'rapor.cetak': true,
     'rapor.edit_identitas': true,
+    'ekskul.edit_own': true,
     'monitoring.kelengkapan_all': false,
     'admin.kelola_deadline': false,
   },
@@ -197,6 +205,7 @@ export const DEFAULT_ROLE_ACCESS: RoleAccessMatrix = {
     'rapor.isi_non_mapel': false,
     'rapor.cetak': true,
     'rapor.edit_identitas': false,
+    'ekskul.edit_own': true,
     'monitoring.kelengkapan_all': true,
     'admin.kelola_deadline': false,
   },

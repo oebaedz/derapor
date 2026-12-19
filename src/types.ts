@@ -14,6 +14,7 @@ export type PermissionKey =
   | 'rapor.isi_non_mapel'
   | 'rapor.cetak'
   | 'rapor.edit_identitas'
+  | 'ekskul.edit_own'
   | 'monitoring.kelengkapan_all'
   | 'admin.kelola_deadline';
 
@@ -131,6 +132,10 @@ export interface WahaGroupItem {
 export interface PengaturanData {
   id: number;
   input_dibuka: boolean;
+  input_remidi_dibuka?: boolean;
+  remidi_switch_migration_required?: boolean;
+  deadline_remidi?: string;
+  deadline_remidi_migration_required?: boolean;
   input_cp_tp_dibuka?: boolean;
   cp_tp_migration_required?: boolean;
   menu_rapor_aktif?: boolean;
@@ -433,6 +438,7 @@ export interface RaporProgramItem {
 export interface RaporEkskulItem {
   id?: string;
   siswa_id: string;
+  ekskul_id?: string | null;
   urutan: number;
   nama_ekskul: string;
   predikat: string;
@@ -534,6 +540,53 @@ export interface KanvasSheetResponse {
   migration_required: boolean;
 }
 
+export interface EkskulItem {
+  id: string;
+  nama: string;
+  urutan: number;
+  aktif: boolean;
+}
+
+export interface PembinaEkskulMapping {
+  id: string;
+  pembina_id: string;
+  pembina_nama: string;
+  ekskul_id: string;
+  ekskul_nama: string;
+}
+
+export interface EkskulAssignmentCard {
+  ekskul_id: string;
+  ekskul_nama: string;
+  urutan: number;
+  total_siswa: number;
+  terisi: number;
+  lengkap: boolean;
+  pembina_names: string[];
+  can_edit: boolean;
+}
+
+export interface EkskulSheetStudentRow {
+  siswa_id: string;
+  nama: string;
+  kelas: string;
+  nisn: string;
+  predikat: string;
+  keterangan: string;
+  updated_at: string | null;
+}
+
+export interface EkskulSheetResponse {
+  ekskul_id: string;
+  ekskul_nama: string;
+  pengaturan: PengaturanData;
+  pembina_names: string[];
+  can_edit: boolean;
+  edit_reason?: string;
+  rows: EkskulSheetStudentRow[];
+  migration_required: boolean;
+}
+
 export interface RaporKelasResponse {
   kelas: string;
   accessible_kelas: KelasItem[];
@@ -548,6 +601,7 @@ export interface RaporKelasResponse {
     by_siswa: Record<string, {nilai: number | null; predikat: string}>;
   } | null;
   kanvas_mentors_by_kelas?: Record<string, string[]>;
+  ekskul_pembina_by_nama?: Record<string, string[]>;
   ekskul: RaporEkskulItem[];
   catatan: RaporCatatanItem[];
   kelas_status?: RaporKelasStatusItem | null;

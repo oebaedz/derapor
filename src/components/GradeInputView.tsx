@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache, setApiCache} from '../lib/api';
-import {getMapelDeadlineStatus} from '../lib/deadline';
+import {getMapelDeadlineStatus, getRemidiDeadlineStatus} from '../lib/deadline';
 import {getExamShortCode} from '../lib/examLabel';
 import {
   computeClientEffectiveNilaiAkhir,
@@ -502,7 +502,25 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
         : deadlineStatus.tone === 'emerald'
           ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
           : 'border-slate-200 bg-slate-50 text-slate-600';
-  const hasScheduleBadge = Boolean(deadlineStatus.short_badge || deadlineStatus.detail_text);
+  const hasScheduleBadge =
+    Boolean(pengaturan?.input_dibuka) &&
+    Boolean(deadlineStatus.short_badge || deadlineStatus.detail_text);
+  const remidiDeadlineStatus = useMemo(
+    () =>
+      getRemidiDeadlineStatus(
+        pengaturan?.deadline_remidi,
+        pengaturan?.input_remidi_dibuka ?? true
+      ),
+    [pengaturan?.deadline_remidi, pengaturan?.input_remidi_dibuka]
+  );
+  const remidiDeadlineBadgeClass =
+    remidiDeadlineStatus.tone === 'rose'
+      ? 'border-rose-200 bg-rose-50 text-rose-700'
+      : remidiDeadlineStatus.tone === 'amber'
+        ? 'border-amber-200 bg-amber-50 text-amber-800'
+        : 'border-emerald-200 bg-emerald-50 text-emerald-700';
+  const showRemidiDeadlineBadge =
+    canEditRemidi && stats.remidi > 0 && remidiDeadlineStatus.has_deadline;
 
   return (
     <div className="space-y-3.5 sm:space-y-4">
@@ -540,6 +558,15 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                     >
                       <CalendarClock className="w-3 h-3 shrink-0" />
                       <span>{deadlineStatus.detail_text || deadlineStatus.short_badge}</span>
+                    </span>
+                  )}
+                  {showRemidiDeadlineBadge && (
+                    <span
+                      title={remidiDeadlineStatus.detail_text}
+                      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${remidiDeadlineBadgeClass}`}
+                    >
+                      <CalendarClock className="w-3 h-3 shrink-0" />
+                      <span>{remidiDeadlineStatus.detail_text}</span>
                     </span>
                   )}
                 </div>
@@ -680,14 +707,14 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
               <Lock className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {mapel?.hanya_sas
-                  ? `Mapel ini hanya memakai nilai ${examCode}${canEditSas ? ' (dapat diedit)' : ' (diimpor Admin)'}${canEditRemidi ? ' · Nilai Remidi dapat diisi' : ''}.`
+                  ? `Mapel ini hanya memakai nilai ${examCode}${canEditSas ? ' (dapat diedit)' : ' (diimpor Admin)'}${canEditRemidi ? ' · Nilai Remidi dapat diisi' : remidiEditReason ? ` · ${remidiEditReason}` : ''}`
                   : rtRphEditReason
-                    ? `${rtRphEditReason}${canEditSas ? ` · Nilai ${examCode} masih dapat diedit` : ''}${canEditRemidi ? ' · Nilai Remidi terbuka' : ''}`
+                    ? `${rtRphEditReason}${canEditSas ? ` · Nilai ${examCode} masih dapat diedit` : ''}${canEditRemidi ? ' · Nilai Remidi terbuka' : remidiEditReason && pengaturan && !(pengaturan.input_remidi_dibuka ?? true) ? ` · ${remidiEditReason}` : ''}`
                     : pengaturan && !pengaturan.input_dibuka
-                      ? `Input nilai utama ditutup${canEditRemidi ? ' · Nilai Remidi tetap terbuka' : ' — hanya baca.'}`
+                      ? `Input nilai utama ditutup${canEditRemidi ? ' · Nilai Remidi tetap terbuka' : remidiEditReason ? ` · ${remidiEditReason}` : ' — hanya baca.'}`
                       : canEditRemidi
                         ? 'Nilai utama terkunci · Nilai Remidi terbuka.'
-                        : 'Mode baca saja.'}
+                        : remidiEditReason || 'Mode baca saja.'}
               </span>
             </div>
           )}
