@@ -617,3 +617,327 @@ export function generateRemidiRekapPng({
 
   return canvas.toDataURL('image/png');
 }
+
+export interface RemidiGuruSummaryRow {
+  guruNama: string;
+  total: number;
+  sudahInput: number;
+  belumInput: number;
+  tuntas: number;
+  masihRemidi: number;
+  cellLabels: string[];
+}
+
+export interface RemidiGuruImageInput {
+  kelasLabel: string;
+  mapelLabel?: string;
+  pengaturan: PengaturanData;
+  rows: RemidiGuruSummaryRow[];
+  senderLabel?: string;
+  deadlineText?: string;
+}
+
+const MAX_REMIDI_GURU_IMAGE_ROWS = 40;
+
+export function generateRemidiGuruRekapPng({
+  kelasLabel,
+  mapelLabel,
+  pengaturan,
+  rows,
+  senderLabel,
+  deadlineText,
+}: RemidiGuruImageInput): string {
+  const logicalWidth = 920;
+  const padX = 32;
+  const headerH = 132;
+  const summaryH = 88;
+  const tableHeaderH = 40;
+  const rowH = 54;
+  const visibleRows = rows.slice(0, MAX_REMIDI_GURU_IMAGE_ROWS);
+  const hasOverflow = rows.length > MAX_REMIDI_GURU_IMAGE_ROWS;
+  const overflowH = hasOverflow ? 38 : 0;
+  const footerH = 48;
+
+  const totalHeight =
+    headerH +
+    20 +
+    summaryH +
+    18 +
+    tableHeaderH +
+    Math.max(visibleRows.length, 1) * rowH +
+    overflowH +
+    footerH +
+    20;
+
+  const scale = 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = logicalWidth * scale;
+  canvas.height = totalHeight * scale;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  ctx.scale(scale, scale);
+
+  const fontSans = '"Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif';
+  const fontMono = '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
+
+  let selesaiCount = 0;
+  let sebagianCount = 0;
+  let belumCount = 0;
+  for (const r of rows) {
+    if (r.belumInput === 0) selesaiCount++;
+    else if (r.sudahInput > 0) sebagianCount++;
+    else belumCount++;
+  }
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, logicalWidth, totalHeight);
+
+  // Header
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, logicalWidth, headerH);
+  ctx.fillStyle = belumCount > 0 || sebagianCount > 0 ? '#d97706' : '#0f766e';
+  ctx.fillRect(0, headerH - 6, logicalWidth, 6);
+
+  ctx.fillStyle = '#99f6e4';
+  ctx.font = `600 13px ${fontSans}`;
+  ctx.fillText(
+    fitText(ctx, (pengaturan.nama_sekolah || 'Sekolah').toUpperCase(), 600),
+    padX,
+    34
+  );
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `700 24px ${fontSans}`;
+  ctx.fillText(
+    fitText(ctx, `MONITORING INPUT REMIDI PER GURU — ${kelasLabel.toUpperCase()}`, 660),
+    padX,
+    68
+  );
+
+  const semesterLabel = [pengaturan.semester, pengaturan.tahun_ajaran].filter(Boolean).join(' ');
+  const subParts = [
+    pengaturan.judul_sumatif,
+    semesterLabel,
+    mapelLabel ? `Mapel: ${mapelLabel}` : '',
+  ].filter(Boolean);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = `500 12.5px ${fontSans}`;
+  ctx.fillText(fitText(ctx, subParts.join(' · '), 640), padX, 94);
+
+  if (deadlineText) {
+    ctx.fillStyle = '#fde68a';
+    ctx.font = `600 11.5px ${fontSans}`;
+    ctx.fillText(fitText(ctx, deadlineText, 640), padX, 114);
+  }
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#99f6e4';
+  ctx.font = `600 12px ${fontSans}`;
+  if (senderLabel) {
+    ctx.fillText(fitText(ctx, senderLabel, 240), logicalWidth - padX, 34);
+  }
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = `500 12px ${fontMono}`;
+  ctx.fillText(formatNowWib(), logicalWidth - padX, 94);
+  ctx.textAlign = 'left';
+
+  // KPI Strip
+  const kpis = [
+    {label: 'Guru Terkait', value: String(rows.length), accent: '#0f172a'},
+    {label: 'Selesai Input', value: String(selesaiCount), accent: '#047857'},
+    {label: 'Sebagian', value: String(sebagianCount), accent: '#b45309'},
+    {label: 'Belum Input', value: String(belumCount), accent: '#be123c'},
+  ];
+
+  const kpiY = headerH + 20;
+  const kpiGap = 14;
+  const kpiW = (logicalWidth - padX * 2 - kpiGap * (kpis.length - 1)) / kpis.length;
+
+  kpis.forEach((k, idx) => {
+    const kx = padX + idx * (kpiW + kpiGap);
+    ctx.fillStyle = '#ffffff';
+    drawRoundRect(ctx, kx, kpiY, kpiW, summaryH, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#64748b';
+    ctx.font = `600 12px ${fontSans}`;
+    ctx.fillText(k.label, kx + 16, kpiY + 30);
+
+    ctx.fillStyle = k.accent;
+    ctx.font = `700 26px ${fontMono}`;
+    ctx.fillText(k.value, kx + 16, kpiY + 66);
+  });
+
+  // Table Container
+  const tableY = kpiY + summaryH + 18;
+  const tableW = logicalWidth - padX * 2;
+  const tableBodyH = Math.max(visibleRows.length, 1) * rowH + overflowH;
+  const tableTotalH = tableHeaderH + tableBodyH;
+
+  ctx.fillStyle = '#ffffff';
+  drawRoundRect(ctx, padX, tableY, tableW, tableTotalH, 12);
+  ctx.fill();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.save();
+  drawRoundRect(ctx, padX, tableY, tableW, tableHeaderH, 12);
+  ctx.clip();
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(padX, tableY, tableW, tableHeaderH);
+  ctx.restore();
+
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.beginPath();
+  ctx.moveTo(padX, tableY + tableHeaderH);
+  ctx.lineTo(padX + tableW, tableY + tableHeaderH);
+  ctx.stroke();
+
+  const colNo = padX + 16;
+  const colGuru = padX + 52;
+  const colInput = padX + 515;
+  const colBelum = padX + 615;
+  const colTuntas = padX + 695;
+  const colStatus = padX + tableW - 16;
+
+  ctx.fillStyle = '#475569';
+  ctx.font = `700 12px ${fontSans}`;
+  const thBaseY = tableY + 25;
+  ctx.fillText('No', colNo, thBaseY);
+  ctx.fillText('Guru Pengampu & Rincian Kelas/Mapel', colGuru, thBaseY);
+  ctx.textAlign = 'center';
+  ctx.fillText('Input', colInput, thBaseY);
+  ctx.fillText('Belum', colBelum, thBaseY);
+  ctx.fillText('Tuntas', colTuntas, thBaseY);
+  ctx.textAlign = 'right';
+  ctx.fillText('Status', colStatus, thBaseY);
+  ctx.textAlign = 'left';
+
+  if (visibleRows.length === 0) {
+    ctx.fillStyle = '#047857';
+    ctx.font = `600 14px ${fontSans}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      `Belum ada data remidi pada filter ${kelasLabel}.`,
+      padX + tableW / 2,
+      tableY + tableHeaderH + 32
+    );
+    ctx.textAlign = 'left';
+  } else {
+    visibleRows.forEach((r, idx) => {
+      const ry = tableY + tableHeaderH + idx * rowH;
+      if (idx % 2 === 1) {
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(padX + 1, ry, tableW - 2, rowH);
+      }
+      if (idx > 0) {
+        ctx.strokeStyle = '#f1f5f9';
+        ctx.beginPath();
+        ctx.moveTo(padX, ry);
+        ctx.lineTo(padX + tableW, ry);
+        ctx.stroke();
+      }
+
+      const isDone = r.belumInput === 0;
+      const isPartial = r.sudahInput > 0 && r.belumInput > 0;
+      const pct = r.total > 0 ? Math.min(1, r.sudahInput / r.total) : 0;
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = `600 12px ${fontMono}`;
+      ctx.fillText(String(idx + 1), colNo, ry + 31);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = `700 13px ${fontSans}`;
+      ctx.fillText(fitText(ctx, r.guruNama, 400), colGuru, ry + 23);
+
+      const cellSummary = r.cellLabels.join(' · ');
+      ctx.fillStyle = '#64748b';
+      ctx.font = `500 10.5px ${fontSans}`;
+      ctx.fillText(fitText(ctx, cellSummary, 405), colGuru, ry + 41);
+
+      // Input fraction + mini progress bar
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isDone ? '#047857' : isPartial ? '#b45309' : '#be123c';
+      ctx.font = `700 12px ${fontMono}`;
+      ctx.fillText(`${r.sudahInput}/${r.total}`, colInput, ry + 24);
+
+      const barW = 64;
+      const barH = 5;
+      const barX = colInput - barW / 2;
+      const barY = ry + 33;
+      ctx.fillStyle = '#e2e8f0';
+      drawRoundRect(ctx, barX, barY, barW, barH, 3);
+      ctx.fill();
+      if (pct > 0) {
+        ctx.fillStyle = isDone ? '#059669' : isPartial ? '#d97706' : '#e11d48';
+        drawRoundRect(ctx, barX, barY, Math.max(5, barW * pct), barH, 3);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = r.belumInput > 0 ? '#be123c' : '#94a3b8';
+      ctx.font = `700 12px ${fontMono}`;
+      ctx.fillText(String(r.belumInput), colBelum, ry + 31);
+
+      ctx.fillStyle = r.tuntas > 0 ? '#047857' : '#94a3b8';
+      ctx.font = `700 12px ${fontMono}`;
+      ctx.fillText(String(r.tuntas), colTuntas, ry + 31);
+
+      // Status pill
+      const badgeText = isDone ? 'Selesai' : isPartial ? 'Sebagian' : 'Belum Input';
+      const badgeW = 94;
+      const badgeH = 24;
+      const badgeX = colStatus - badgeW;
+      const badgeY = ry + (rowH - badgeH) / 2;
+
+      ctx.fillStyle = isDone ? '#ecfdf5' : isPartial ? '#fffbeb' : '#fff1f2';
+      drawRoundRect(ctx, badgeX, badgeY, badgeW, badgeH, 6);
+      ctx.fill();
+      ctx.strokeStyle = isDone ? '#a7f3d0' : isPartial ? '#fde68a' : '#fecdd3';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = isDone ? '#047857' : isPartial ? '#b45309' : '#be123c';
+      ctx.font = `700 11px ${fontSans}`;
+      ctx.fillText(badgeText, badgeX + badgeW / 2, badgeY + 16);
+      ctx.textAlign = 'left';
+    });
+
+    if (hasOverflow) {
+      const ovY = tableY + tableHeaderH + visibleRows.length * rowH;
+      ctx.fillStyle = '#fffbeb';
+      ctx.fillRect(padX + 1, ovY, tableW - 2, overflowH - 2);
+      ctx.fillStyle = '#92400e';
+      ctx.font = `600 12px ${fontSans}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        `+ ${rows.length - MAX_REMIDI_GURU_IMAGE_ROWS} guru lainnya — lihat rincian lengkap di menu Monitoring Remidi`,
+        padX + tableW / 2,
+        ovY + 23
+      );
+      ctx.textAlign = 'left';
+    }
+  }
+
+  const footerY = tableY + tableTotalH + 28;
+  ctx.fillStyle = '#64748b';
+  ctx.font = `500 11px ${fontSans}`;
+  ctx.fillText(
+    `${pengaturan.nama_app || 'Nilai Sumatif'} · ${pengaturan.nama_sekolah}`,
+    padX,
+    footerY
+  );
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    'Laporan otomatis monitoring input nilai remidi per guru',
+    logicalWidth - padX,
+    footerY
+  );
+  ctx.textAlign = 'left';
+
+  return canvas.toDataURL('image/png');
+}
+

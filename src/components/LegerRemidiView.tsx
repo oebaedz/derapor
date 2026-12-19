@@ -1,10 +1,26 @@
-import {AlertTriangle, CalendarClock, Download, Edit3, Image as ImageIcon, Lock, Search, X} from 'lucide-react';
+import {
+  AlertTriangle,
+  CalendarClock,
+  CheckCircle2,
+  Download,
+  Edit3,
+  Image as ImageIcon,
+  Lock,
+  Search,
+  User,
+  Users,
+  X,
+} from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {getRemidiDeadlineStatus} from '../lib/deadline';
 import {getExamShortCode} from '../lib/examLabel';
 import {exportLegerToExcel} from '../lib/excelExport';
 import {hasPermission} from '../lib/permissions';
+import {
+  generateRemidiGuruRekapPng,
+  type RemidiGuruSummaryRow,
+} from '../lib/rekapImageCanvas';
 import {
   computeClientEffectiveNilaiAkhir,
   computeClientNilaiAkhir,
@@ -40,11 +56,16 @@ interface SelectedCellModal {
   cell: LegerCell;
 }
 
+type RemidiViewMode = 'siswa' | 'guru';
+type RemidiStatusFilter = 'masih' | 'sudah_nilai' | 'belum_nilai' | 'tuntas' | 'semua';
+
 interface LegerUiState {
   subTab: 'leger' | 'remidi';
   selectedKelas: string;
   searchQuery: string;
   filterRemidiMapel: string;
+  remidiViewMode?: RemidiViewMode;
+  remidiStatusFilter?: RemidiStatusFilter;
 }
 
 const LEGER_VIEW_KEY = 'leger_remidi';
@@ -63,6 +84,8 @@ export function LegerRemidiView({
     selectedKelas: initialKelas || 'ALL',
     searchQuery: '',
     filterRemidiMapel: '',
+    remidiViewMode: 'siswa',
+    remidiStatusFilter: 'masih',
   };
   const resolvedInitialUi = isPopRestore
     ? readNavViewState(navKey, LEGER_VIEW_KEY, defaultUiState)
@@ -77,8 +100,8 @@ export function LegerRemidiView({
       : `/api/leger?kelas=${encodeURIComponent(initialTargetKelas)}`;
   const initialRemidiUrl =
     initialTargetKelas === 'ALL'
-      ? '/api/remidi'
-      : `/api/remidi?kelas=${encodeURIComponent(initialTargetKelas)}`;
+      ? '/api/remidi?include_tuntas=true'
+      : `/api/remidi?include_tuntas=true&kelas=${encodeURIComponent(initialTargetKelas)}`;
   const initialLegerCache = getApiCache<LegerResponse>(initialLegerUrl);
   const initialRemidiCache = getApiCache<{items: RemidiItem[]}>(initialRemidiUrl);
 
@@ -94,6 +117,12 @@ export function LegerRemidiView({
   );
   const [filterRemidiMapel, setFilterRemidiMapel] = useState<string>(
     resolvedInitialUi.filterRemidiMapel
+  );
+  const [remidiViewMode, setRemidiViewMode] = useState<RemidiViewMode>(
+    resolvedInitialUi.remidiViewMode || 'siswa'
+  );
+  const [remidiStatusFilter, setRemidiStatusFilter] = useState<RemidiStatusFilter>(
+    resolvedInitialUi.remidiStatusFilter || 'masih'
   );
   const [loading, setLoading] = useState(() => !initialLegerCache);
   const [error, setError] = useState('');
@@ -115,11 +144,15 @@ export function LegerRemidiView({
         selectedKelas: initialKelas || 'ALL',
         searchQuery: '',
         filterRemidiMapel: '',
+        remidiViewMode: 'siswa',
+        remidiStatusFilter: 'masih',
       });
       setSubTab(snap.subTab);
       setSelectedKelas(snap.selectedKelas || 'ALL');
       setSearchQuery(snap.searchQuery || '');
       setFilterRemidiMapel(snap.filterRemidiMapel || '');
+      setRemidiViewMode(snap.remidiViewMode || 'siswa');
+      setRemidiStatusFilter(snap.remidiStatusFilter || 'masih');
       return;
     }
     if (initialKelas) {
@@ -130,10 +163,25 @@ export function LegerRemidiView({
   useEffect(() => {
     writeViewState(
       LEGER_VIEW_KEY,
-      {subTab, selectedKelas, searchQuery, filterRemidiMapel},
+      {
+        subTab,
+        selectedKelas,
+        searchQuery,
+        filterRemidiMapel,
+        remidiViewMode,
+        remidiStatusFilter,
+      },
       navKey
     );
-  }, [subTab, selectedKelas, searchQuery, filterRemidiMapel, navKey]);
+  }, [
+    subTab,
+    selectedKelas,
+    searchQuery,
+    filterRemidiMapel,
+    remidiViewMode,
+    remidiStatusFilter,
+    navKey,
+  ]);
 
   const loadData = useCallback(async (kelasName = 'ALL', force = false) => {
     const isAll = !kelasName || kelasName === 'ALL';
@@ -141,8 +189,8 @@ export function LegerRemidiView({
       ? '/api/leger?kelas=ALL'
       : `/api/leger?kelas=${encodeURIComponent(kelasName)}`;
     const remidiUrl = isAll
-      ? '/api/remidi'
-      : `/api/remidi?kelas=${encodeURIComponent(kelasName)}`;
+      ? '/api/remidi?include_tuntas=true'
+      : `/api/remidi?include_tuntas=true&kelas=${encodeURIComponent(kelasName)}`;
 
     const cachedLeger = !force ? getApiCache<LegerResponse>(legerUrl) : undefined;
     const cachedRemidi = !force ? getApiCache<{items: RemidiItem[]}>(remidiUrl) : undefined;
@@ -339,9 +387,14 @@ export function LegerRemidiView({
     }
   };
 
+  const activeRemidiList = useMemo(
+    () => remidiList.filter((r) => r.nilai_akhir < r.kkm),
+    [remidiList]
+  );
+
   const handleExportExcel = async () => {
     if (!leger) return;
-    await exportLegerToExcel(leger, remidiList);
+    await exportLegerToExcel(leger, activeRemidiList);
     toast.success(
       leger.kelas === 'ALL' || leger.is_all_classes
         ? 'File Excel Leger Semua Kelas berhasil diunduh.'
@@ -360,21 +413,152 @@ export function LegerRemidiView({
     );
   }, [leger, searchQuery]);
 
-  const filteredRemidi = useMemo(() => {
+  const baseFilteredRemidi = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return remidiList.filter((r) => {
       if (filterRemidiMapel && r.mapel_id !== filterRemidiMapel) return false;
-      if (
-        q &&
-        !r.siswa_nama.toLowerCase().includes(q) &&
-        !r.kelas.toLowerCase().includes(q) &&
-        !r.mapel_nama.toLowerCase().includes(q)
-      ) {
-        return false;
+      if (q) {
+        const guruText = (r.guru_names || []).join(' ').toLowerCase();
+        if (
+          !r.siswa_nama.toLowerCase().includes(q) &&
+          !r.kelas.toLowerCase().includes(q) &&
+          !r.mapel_nama.toLowerCase().includes(q) &&
+          !guruText.includes(q)
+        ) {
+          return false;
+        }
       }
       return true;
     });
   }, [remidiList, filterRemidiMapel, searchQuery]);
+
+  const remidiCounts = useMemo(() => {
+    let masih = 0;
+    let sudahNilai = 0;
+    let belumNilai = 0;
+    let tuntas = 0;
+    for (const r of baseFilteredRemidi) {
+      const hasNilaiRem = r.nilai_remidi !== null && r.nilai_remidi !== undefined;
+      const isStillBelow = r.nilai_akhir < r.kkm;
+      const isTuntas = Boolean(r.tuntas_remidi) || (!isStillBelow && Boolean(r.perlu_remidi));
+      if (isStillBelow) masih++;
+      if (hasNilaiRem) sudahNilai++;
+      else if (isStillBelow) belumNilai++;
+      if (isTuntas) tuntas++;
+    }
+    return {masih, sudahNilai, belumNilai, tuntas, semua: baseFilteredRemidi.length};
+  }, [baseFilteredRemidi]);
+
+  const filteredRemidi = useMemo(() => {
+    return baseFilteredRemidi.filter((r) => {
+      const hasNilaiRem = r.nilai_remidi !== null && r.nilai_remidi !== undefined;
+      const isStillBelow = r.nilai_akhir < r.kkm;
+      const isTuntas = Boolean(r.tuntas_remidi) || (!isStillBelow && Boolean(r.perlu_remidi));
+      if (remidiStatusFilter === 'masih') return isStillBelow;
+      if (remidiStatusFilter === 'sudah_nilai') return hasNilaiRem;
+      if (remidiStatusFilter === 'belum_nilai') return !hasNilaiRem && isStillBelow;
+      if (remidiStatusFilter === 'tuntas') return isTuntas;
+      return true;
+    });
+  }, [baseFilteredRemidi, remidiStatusFilter]);
+
+  const remidiByGuru = useMemo(() => {
+    interface GuruCellAgg {
+      kelas: string;
+      mapelId: string;
+      mapelNama: string;
+      total: number;
+      sudahInput: number;
+      belumInput: number;
+      tuntas: number;
+      masihRemidi: number;
+    }
+    interface GuruAgg {
+      guruNama: string;
+      total: number;
+      sudahInput: number;
+      belumInput: number;
+      tuntas: number;
+      masihRemidi: number;
+      cells: Map<string, GuruCellAgg>;
+    }
+    const groups = new Map<string, GuruAgg>();
+    for (const r of baseFilteredRemidi) {
+      const owners =
+        r.guru_names && r.guru_names.length > 0
+          ? r.guru_names
+          : [r.hanya_sas ? 'Mapel Khusus Ujian (Admin)' : 'Belum Ada Pengampu'];
+      const hasNilaiRem = r.nilai_remidi !== null && r.nilai_remidi !== undefined;
+      const isStillBelow = r.nilai_akhir < r.kkm;
+      const isTuntas = Boolean(r.tuntas_remidi) || (!isStillBelow && Boolean(r.perlu_remidi));
+      const cKey = `${r.kelas}|${r.mapel_id}`;
+
+      for (const owner of owners) {
+        let g = groups.get(owner);
+        if (!g) {
+          g = {
+            guruNama: owner,
+            total: 0,
+            sudahInput: 0,
+            belumInput: 0,
+            tuntas: 0,
+            masihRemidi: 0,
+            cells: new Map(),
+          };
+          groups.set(owner, g);
+        }
+        g.total++;
+        if (hasNilaiRem) g.sudahInput++;
+        else if (isStillBelow) g.belumInput++;
+        if (isTuntas) g.tuntas++;
+        if (isStillBelow) g.masihRemidi++;
+
+        let c = g.cells.get(cKey);
+        if (!c) {
+          c = {
+            kelas: r.kelas,
+            mapelId: r.mapel_id,
+            mapelNama: r.mapel_nama,
+            total: 0,
+            sudahInput: 0,
+            belumInput: 0,
+            tuntas: 0,
+            masihRemidi: 0,
+          };
+          g.cells.set(cKey, c);
+        }
+        c.total++;
+        if (hasNilaiRem) c.sudahInput++;
+        else if (isStillBelow) c.belumInput++;
+        if (isTuntas) c.tuntas++;
+        if (isStillBelow) c.masihRemidi++;
+      }
+    }
+
+    return Array.from(groups.values())
+      .map((g) => ({
+        ...g,
+        cellList: Array.from(g.cells.values()).sort(
+          (a, b) => a.kelas.localeCompare(b.kelas) || a.mapelNama.localeCompare(b.mapelNama)
+        ),
+      }))
+      .sort((a, b) => {
+        if (b.belumInput !== a.belumInput) return b.belumInput - a.belumInput;
+        return a.guruNama.localeCompare(b.guruNama);
+      });
+  }, [baseFilteredRemidi]);
+
+  const remidiGuruSummary = useMemo(() => {
+    let selesai = 0;
+    let sebagian = 0;
+    let belum = 0;
+    for (const g of remidiByGuru) {
+      if (g.belumInput === 0) selesai++;
+      else if (g.sudahInput > 0) sebagian++;
+      else belum++;
+    }
+    return {total: remidiByGuru.length, selesai, sebagian, belum};
+  }, [remidiByGuru]);
 
   const effectivePengaturan = useMemo(() => {
     if (!leger?.pengaturan && !pengaturan) return undefined;
@@ -395,6 +579,73 @@ export function LegerRemidiView({
     Boolean(effectiveKelasForWa) &&
     hasShareWaPerm &&
     (canSeeAllMonitoring || user.kelas_wali === effectiveKelasForWa);
+  const canSendGuruWa =
+    hasShareWaPerm &&
+    (canSeeAllMonitoring || (!isAllClasses && Boolean(user.kelas_wali && user.kelas_wali === selectedKelas)));
+  const remidiGuruKelasForWa = isAllClasses ? 'ALL' : leger?.kelas || selectedKelas;
+  const remidiGuruKelasLabel = isAllClasses
+    ? 'Semua Kelas'
+    : `Kelas ${leger?.kelas || selectedKelas}`;
+  const remidiGuruMapelLabel = useMemo(() => {
+    if (!filterRemidiMapel || !leger) return undefined;
+    return leger.mapel_list.find((m) => m.id === filterRemidiMapel)?.nama;
+  }, [filterRemidiMapel, leger]);
+  const remidiGuruDeadlineStatus = useMemo(
+    () =>
+      getRemidiDeadlineStatus(
+        leger?.pengaturan.deadline_remidi ?? pengaturan?.deadline_remidi,
+        leger?.pengaturan.input_remidi_dibuka ?? pengaturan?.input_remidi_dibuka ?? true
+      ),
+    [
+      leger?.pengaturan.deadline_remidi,
+      leger?.pengaturan.input_remidi_dibuka,
+      pengaturan?.deadline_remidi,
+      pengaturan?.input_remidi_dibuka,
+    ]
+  );
+  const remidiGuruImageRows: RemidiGuruSummaryRow[] = useMemo(
+    () =>
+      remidiByGuru.map((g) => ({
+        guruNama: g.guruNama,
+        total: g.total,
+        sudahInput: g.sudahInput,
+        belumInput: g.belumInput,
+        tuntas: g.tuntas,
+        masihRemidi: g.masihRemidi,
+        cellLabels: g.cellList.map((c) => `${c.kelas} ${c.mapelNama} (${c.sudahInput}/${c.total})`),
+      })),
+    [remidiByGuru]
+  );
+  const handleDownloadRemidiGuruPng = () => {
+    if (!effectivePengaturan || remidiGuruImageRows.length === 0) return;
+    const sender =
+      user.role === 'admin'
+        ? `Admin (${user.nama})`
+        : user.kelas_wali && !isAllClasses
+          ? `Wali Kelas ${user.kelas_wali} (${user.nama})`
+          : user.nama;
+    const dataUrl = generateRemidiGuruRekapPng({
+      kelasLabel: remidiGuruKelasLabel,
+      mapelLabel: remidiGuruMapelLabel,
+      pengaturan: effectivePengaturan,
+      rows: remidiGuruImageRows,
+      senderLabel: sender,
+      deadlineText: remidiGuruDeadlineStatus.has_deadline
+        ? remidiGuruDeadlineStatus.detail_text
+        : undefined,
+    });
+    if (!dataUrl) {
+      toast.error('Gagal membuat gambar monitoring remidi per guru.');
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `monitoring-remidi-guru-${isAllClasses ? 'semua-kelas' : (leger?.kelas || selectedKelas).replace(/\s+/g, '_')}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast.success('Gambar monitoring remidi per guru berhasil diunduh.');
+  };
   const panitiaHasEditableMapels =
     user.role === 'panitia' && Boolean(leger && leger.editable_mapel_ids.length > 0);
 
@@ -569,7 +820,7 @@ export function LegerRemidiView({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Daftar Remidi ({filteredRemidi.length})
+            Monitoring Remidi ({remidiCounts.masih})
           </button>
         </div>
 
@@ -734,92 +985,383 @@ export function LegerRemidiView({
           )}
         </div>
       ) : (
-        /* Daftar Remidi */
+        /* Monitoring Remidi: Per Siswa & Per Guru */
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <select
-              value={filterRemidiMapel}
-              onChange={(e) => setFilterRemidiMapel(e.target.value)}
-              aria-label="Filter Mata Pelajaran Remidi"
-              className="w-full sm:w-auto min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-700"
-            >
-              <option value="">Semua Mata Pelajaran</option>
-              {leger.mapel_list.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.nama} (KKM {m.kkm})
-                </option>
-              ))}
-            </select>
+          {/* View Mode Switcher + Mapel Filter */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setRemidiViewMode('siswa')}
+                className={`min-h-[34px] px-3 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  remidiViewMode === 'siswa'
+                    ? 'bg-white text-teal-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>Per Siswa ({baseFilteredRemidi.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRemidiViewMode('guru')}
+                className={`min-h-[34px] px-3 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  remidiViewMode === 'guru'
+                    ? 'bg-white text-teal-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <User className="w-3.5 h-3.5 shrink-0" />
+                <span>Per Guru ({remidiByGuru.length})</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {remidiViewMode === 'guru' && remidiGuruImageRows.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadRemidiGuruPng}
+                    className="min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                    <span>Unduh PNG</span>
+                  </button>
+                  {canSendGuruWa && (
+                    <button
+                      type="button"
+                      onClick={() => setShowShareWahaModal(true)}
+                      className="min-h-[38px] px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span>Share Img WA</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              <select
+                value={filterRemidiMapel}
+                onChange={(e) => setFilterRemidiMapel(e.target.value)}
+                aria-label="Filter Mata Pelajaran Remidi"
+                className="w-full sm:w-auto min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-700"
+              >
+                <option value="">Semua Mata Pelajaran</option>
+                {leger.mapel_list.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.nama} (KKM {m.kkm})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          {filteredRemidi.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-xs sm:text-sm text-slate-500">
-              Tidak ada siswa yang masuk daftar remidi pada filter ini.
-            </div>
-          ) : (
-            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-              <div className="divide-y divide-slate-100">
-                {filteredRemidi.map((item, i) => {
-                  const isNearKkm = getNilaiAkhirStatus(item.nilai_akhir, item.kkm) === 'dekat_kkm';
-                  const diff = item.kkm - item.nilai_akhir;
+          {remidiViewMode === 'siswa' ? (
+            <>
+              {/* Status Filter Pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    {id: 'masih', label: 'Masih Remidi', count: remidiCounts.masih, tone: 'red'},
+                    {
+                      id: 'sudah_nilai',
+                      label: 'Sudah Ada Nilai',
+                      count: remidiCounts.sudahNilai,
+                      tone: 'teal',
+                    },
+                    {
+                      id: 'belum_nilai',
+                      label: 'Belum Ada Nilai',
+                      count: remidiCounts.belumNilai,
+                      tone: 'amber',
+                    },
+                    {
+                      id: 'tuntas',
+                      label: 'Tuntas Remidi',
+                      count: remidiCounts.tuntas,
+                      tone: 'emerald',
+                    },
+                    {
+                      id: 'semua',
+                      label: 'Semua Riwayat',
+                      count: remidiCounts.semua,
+                      tone: 'slate',
+                    },
+                  ] as const
+                ).map((chip) => {
+                  const active = remidiStatusFilter === chip.id;
+                  const activeClass =
+                    chip.tone === 'red'
+                      ? 'bg-red-700 border-red-700 text-white'
+                      : chip.tone === 'teal'
+                        ? 'bg-teal-700 border-teal-700 text-white'
+                        : chip.tone === 'amber'
+                          ? 'bg-amber-600 border-amber-600 text-white'
+                          : chip.tone === 'emerald'
+                            ? 'bg-emerald-700 border-emerald-700 text-white'
+                            : 'bg-slate-800 border-slate-800 text-white';
                   return (
-                    <div
-                      key={`${item.siswa_id}|${item.mapel_id}`}
-                      className="p-3.5 sm:p-4 flex items-center justify-between gap-3"
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setRemidiStatusFilter(chip.id)}
+                      className={`min-h-[32px] px-2.5 sm:px-3 rounded-lg border text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? activeClass
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
                     >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-xs sm:text-sm text-slate-900 flex flex-wrap items-center gap-1.5">
-                          <span className="truncate">
-                            {i + 1}. {item.siswa_nama}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-700">
-                            {item.kelas}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 text-[11px] sm:text-xs text-slate-500">
-                          <span>{item.mapel_nama}</span>
-                          <span className="mx-1.5" aria-hidden="true">·</span>
-                          <span className="font-mono tabular-nums">KKM {item.kkm}</span>
-                          {!item.hanya_sas && (
-                            <>
-                              <span className="mx-1.5" aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums">
-                                {examCode} {item.sas ?? '—'} / RT {item.rt ?? '—'} / RPH {item.rph ?? '—'}
-                              </span>
-                            </>
-                          )}
-                          {item.nilai_remidi !== null && item.nilai_remidi !== undefined && (
-                            <>
-                              <span className="mx-1.5" aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums text-slate-600">
-                                Murni {item.nilai_akhir_murni ?? '—'} · Remidi {item.nilai_remidi}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <div
-                          className={`font-mono text-base sm:text-lg font-bold tabular-nums ${
-                            isNearKkm ? 'text-blue-700' : 'text-red-700'
-                          }`}
-                        >
-                          {item.nilai_akhir}
-                        </div>
-                        <div
-                          className={`text-[10px] sm:text-[11px] font-semibold inline-flex items-center gap-1 ${
-                            isNearKkm ? 'text-blue-700' : 'text-red-700'
-                          }`}
-                        >
-                          <AlertTriangle className="w-3 h-3" />
-                          {isNearKkm ? `Dekat KKM (-${diff})` : `Remidi (-${diff})`}
-                        </div>
-                      </div>
-                    </div>
+                      {chip.label} ({chip.count})
+                    </button>
                   );
                 })}
               </div>
+
+              {filteredRemidi.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-xs sm:text-sm text-slate-500">
+                  Tidak ada data siswa pada filter ini.
+                </div>
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                  <div className="divide-y divide-slate-100">
+                    {filteredRemidi.map((item, i) => {
+                      const hasNilaiRem =
+                        item.nilai_remidi !== null && item.nilai_remidi !== undefined;
+                      const isStillBelow = item.nilai_akhir < item.kkm;
+                      const isTuntas =
+                        Boolean(item.tuntas_remidi) ||
+                        (!isStillBelow && Boolean(item.perlu_remidi));
+                      const isNearKkm =
+                        isStillBelow &&
+                        getNilaiAkhirStatus(item.nilai_akhir, item.kkm) === 'dekat_kkm';
+                      const diff = item.kkm - item.nilai_akhir;
+
+                      return (
+                        <div
+                          key={`${item.siswa_id}|${item.mapel_id}`}
+                          className="p-3.5 sm:p-4 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-xs sm:text-sm text-slate-900 flex flex-wrap items-center gap-1.5">
+                              <span className="truncate">
+                                {i + 1}. {item.siswa_nama}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-700">
+                                {item.kelas}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] sm:text-xs text-slate-500 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <span className="font-medium text-slate-700">{item.mapel_nama}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">KKM {item.kkm}</span>
+                              {item.guru_names && item.guru_names.length > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>Pengampu: {item.guru_names.join(', ')}</span>
+                                </>
+                              )}
+                            </div>
+                            <div className="mt-1 text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              {!item.hanya_sas && (
+                                <span className="text-slate-500">
+                                  {examCode} {item.sas ?? '—'} / RT {item.rt ?? '—'} / RPH{' '}
+                                  {item.rph ?? '—'}
+                                </span>
+                              )}
+                              <span>
+                                Murni <strong>{item.nilai_akhir_murni ?? '—'}</strong>
+                              </span>
+                              {hasNilaiRem ? (
+                                <span className="text-teal-800 font-semibold">
+                                  Remidi {item.nilai_remidi}
+                                </span>
+                              ) : (
+                                <span className="text-amber-700">Remidi: belum diisi</span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <div
+                              className={`font-mono text-base sm:text-lg font-bold tabular-nums ${
+                                isTuntas
+                                  ? 'text-emerald-700'
+                                  : isNearKkm
+                                    ? 'text-blue-700'
+                                    : 'text-red-700'
+                              }`}
+                            >
+                              {item.nilai_akhir}
+                            </div>
+                            {isTuntas ? (
+                              <div className="text-[10px] sm:text-[11px] font-semibold inline-flex items-center gap-1 text-emerald-700">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Tuntas Remidi
+                              </div>
+                            ) : hasNilaiRem ? (
+                              <div
+                                className={`text-[10px] sm:text-[11px] font-semibold inline-flex items-center gap-1 ${
+                                  isNearKkm ? 'text-blue-700' : 'text-red-700'
+                                }`}
+                              >
+                                <AlertTriangle className="w-3 h-3" />
+                                Belum KKM (-{diff})
+                              </div>
+                            ) : (
+                              <div
+                                className={`text-[10px] sm:text-[11px] font-semibold inline-flex items-center gap-1 ${
+                                  isNearKkm ? 'text-blue-700' : 'text-red-700'
+                                }`}
+                              >
+                                <AlertTriangle className="w-3 h-3" />
+                                {isNearKkm ? `Dekat KKM (-${diff})` : `Remidi (-${diff})`}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            /* Per Guru Monitoring */
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+                <div className="bg-white border border-slate-200 rounded-xl p-3">
+                  <div className="text-[10px] sm:text-[11px] text-slate-500 font-medium">
+                    Guru Terkait
+                  </div>
+                  <div className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-slate-900 tabular-nums">
+                    {remidiGuruSummary.total}
+                  </div>
+                </div>
+                <div className="bg-white border border-emerald-200 rounded-xl p-3">
+                  <div className="text-[10px] sm:text-[11px] text-emerald-700 font-medium">
+                    Selesai Input
+                  </div>
+                  <div className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-emerald-700 tabular-nums">
+                    {remidiGuruSummary.selesai}
+                  </div>
+                </div>
+                <div className="bg-white border border-amber-200 rounded-xl p-3">
+                  <div className="text-[10px] sm:text-[11px] text-amber-800 font-medium">
+                    Sebagian
+                  </div>
+                  <div className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-amber-700 tabular-nums">
+                    {remidiGuruSummary.sebagian}
+                  </div>
+                </div>
+                <div className="bg-white border border-rose-200 rounded-xl p-3">
+                  <div className="text-[10px] sm:text-[11px] text-rose-700 font-medium">
+                    Belum Input
+                  </div>
+                  <div className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-rose-700 tabular-nums">
+                    {remidiGuruSummary.belum}
+                  </div>
+                </div>
+              </div>
+
+              {remidiByGuru.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-xs sm:text-sm text-slate-500">
+                  Belum ada data remidi pada filter ini.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {remidiByGuru.map((g) => {
+                    const pct = g.total > 0 ? Math.round((g.sudahInput / g.total) * 100) : 0;
+                    const isDone = g.belumInput === 0;
+                    const isPartial = g.sudahInput > 0 && g.belumInput > 0;
+                    return (
+                      <div
+                        key={g.guruNama}
+                        className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-display font-bold text-sm sm:text-base text-slate-900 truncate">
+                              {g.guruNama}
+                            </div>
+                            <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-600">
+                              Input {g.sudahInput}/{g.total} · Belum {g.belumInput} · Tuntas{' '}
+                              {g.tuntas}
+                              {g.masihRemidi > 0 ? ` · <KKM ${g.masihRemidi}` : ''}
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wide ${
+                              isDone
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                : isPartial
+                                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                  : 'bg-rose-50 border-rose-200 text-rose-700'
+                            }`}
+                          >
+                            {isDone ? 'Selesai' : isPartial ? 'Sebagian' : 'Belum Input'}
+                          </span>
+                        </div>
+
+                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${
+                              isDone
+                                ? 'bg-emerald-600'
+                                : isPartial
+                                  ? 'bg-amber-500'
+                                  : 'bg-rose-400'
+                            }`}
+                            style={{width: `${pct}%`}}
+                          />
+                        </div>
+
+                        <div className="divide-y divide-slate-100 rounded-xl border border-slate-100 bg-slate-50/50 overflow-hidden">
+                          {g.cellList.map((c) => {
+                            const cDone = c.belumInput === 0;
+                            return (
+                              <div
+                                key={`${c.kelas}|${c.mapelId}`}
+                                className="px-3 py-2 flex items-center justify-between gap-2 text-[11px] sm:text-xs"
+                              >
+                                <div className="min-w-0 truncate">
+                                  <span className="font-semibold text-slate-800">{c.kelas}</span>
+                                  <span className="mx-1.5 text-slate-300">·</span>
+                                  <span className="text-slate-700">{c.mapelNama}</span>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span
+                                    className={`font-mono tabular-nums font-semibold ${
+                                      cDone
+                                        ? 'text-emerald-700'
+                                        : c.sudahInput > 0
+                                          ? 'text-amber-700'
+                                          : 'text-rose-700'
+                                    }`}
+                                  >
+                                    {c.sudahInput}/{c.total}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setFilterRemidiMapel(c.mapelId);
+                                      setSearchQuery(c.kelas);
+                                      setRemidiStatusFilter(cDone ? 'sudah_nilai' : 'semua');
+                                      setRemidiViewMode('siswa');
+                                    }}
+                                    className="text-[10px] sm:text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                                  >
+                                    Lihat
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1026,15 +1568,33 @@ export function LegerRemidiView({
         </div>
       )}
 
-      {canSendClassWa && (
+      {(canSendClassWa || (subTab === 'remidi' && remidiViewMode === 'guru' && canSendGuruWa)) && (
         <WaliWahaModal
           open={showShareWahaModal}
           initialMode="image"
-          initialImageTemplate={subTab === 'remidi' ? 'remidi' : 'kelengkapan'}
-          kelas={effectiveKelasForWa}
+          initialImageTemplate={
+            subTab === 'remidi'
+              ? remidiViewMode === 'guru'
+                ? 'remidi_guru'
+                : 'remidi'
+              : 'kelengkapan'
+          }
+          kelas={
+            subTab === 'remidi' && remidiViewMode === 'guru'
+              ? remidiGuruKelasForWa
+              : effectiveKelasForWa
+          }
           user={user}
           pengaturan={effectivePengaturan}
-          remidiItems={remidiList}
+          remidiItems={activeRemidiList}
+          remidiGuruRows={remidiGuruImageRows}
+          remidiGuruKelasLabel={remidiGuruKelasLabel}
+          remidiGuruMapelLabel={remidiGuruMapelLabel}
+          remidiGuruDeadlineText={
+            remidiGuruDeadlineStatus.has_deadline
+              ? remidiGuruDeadlineStatus.detail_text
+              : undefined
+          }
           onClose={() => setShowShareWahaModal(false)}
         />
       )}

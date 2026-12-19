@@ -332,6 +332,29 @@ export function CompletenessView({user, pengaturan, navKey, isPopRestore, onOpen
                       </span>
                     )}
                 </div>
+                {(item.perlu_remidi ?? 0) > 0 && (
+                  <div className="mt-0.5 text-[10px] sm:text-[11px] font-mono tabular-nums">
+                    <span
+                      className={`font-semibold ${
+                        (item.remidi_belum ?? 0) === 0
+                          ? 'text-emerald-700'
+                          : (item.remidi_terisi ?? 0) > 0
+                            ? 'text-amber-700'
+                            : 'text-rose-700'
+                      }`}
+                    >
+                      Remidi: {item.remidi_terisi ?? 0}/{item.perlu_remidi} input
+                    </span>
+                    <span className="text-slate-400"> · </span>
+                    <span className="text-emerald-700">Tuntas {item.tuntas_remidi ?? 0}</span>
+                    {(item.masih_remidi ?? 0) > 0 && (
+                      <>
+                        <span className="text-slate-400"> · </span>
+                        <span className="text-red-700">Masih &lt;KKM {item.masih_remidi}</span>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="text-right shrink-0">

@@ -261,6 +261,11 @@ export interface CompletenessCell {
   guru_names: string[];
   tp_count?: number;
   capaian_terisi?: number;
+  perlu_remidi?: number;
+  remidi_terisi?: number;
+  remidi_belum?: number;
+  tuntas_remidi?: number;
+  masih_remidi?: number;
 }
 
 export interface CompletenessResponse {
@@ -284,6 +289,10 @@ export interface RemidiItem {
   nilai_remidi?: number | null;
   nilai_akhir_murni?: number | null;
   nilai_akhir: number;
+  perlu_remidi?: boolean;
+  tuntas_remidi?: boolean;
+  remidi?: boolean;
+  guru_names?: string[];
 }
 
 export interface GuruMapelMapping {

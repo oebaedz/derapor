@@ -11,7 +11,12 @@ import {
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {apiFetch} from '../lib/api';
-import {generateKelengkapanRekapPng, generateRemidiRekapPng} from '../lib/rekapImageCanvas';
+import {
+  generateKelengkapanRekapPng,
+  generateRemidiGuruRekapPng,
+  generateRemidiRekapPng,
+  type RemidiGuruSummaryRow,
+} from '../lib/rekapImageCanvas';
 import type {
   CompletenessCell,
   CompletenessResponse,
@@ -25,7 +30,7 @@ import type {
 import {useToast} from './ToastProvider';
 
 export type WaliWahaModalMode = 'reminder' | 'image';
-export type RekapImageTemplate = 'kelengkapan' | 'remidi';
+export type RekapImageTemplate = 'kelengkapan' | 'remidi' | 'remidi_guru';
 
 interface ReminderSendResult {
   penerima_id: string | null;
@@ -44,6 +49,10 @@ interface Props {
   pengaturan?: PengaturanData;
   completenessCells?: CompletenessCell[];
   remidiItems?: RemidiItem[];
+  remidiGuruRows?: RemidiGuruSummaryRow[];
+  remidiGuruKelasLabel?: string;
+  remidiGuruMapelLabel?: string;
+  remidiGuruDeadlineText?: string;
   onClose: () => void;
 }
 
@@ -90,6 +99,10 @@ export function WaliWahaModal({
   pengaturan,
   completenessCells,
   remidiItems,
+  remidiGuruRows,
+  remidiGuruKelasLabel,
+  remidiGuruMapelLabel,
+  remidiGuruDeadlineText,
   onClose,
 }: Props) {
   const toast = useToast();
@@ -142,15 +155,20 @@ export function WaliWahaModal({
     }
   }, [remidiItems]);
 
+  const isAllClassesMode = !kelas || kelas === 'ALL';
+
   const senderLabel = useMemo(() => {
+    if (isAllClassesMode) {
+      return user.role === 'admin' ? `Admin (${user.nama})` : user.nama;
+    }
     if (user.role === 'guru' && user.kelas_wali) {
       return `Wali Kelas ${kelas} (${user.nama})`;
     }
     return `Admin / Wali Kelas ${kelas}`;
-  }, [user, kelas]);
+  }, [user, kelas, isAllClassesMode]);
 
   const loadReminderPreview = useCallback(async () => {
-    if (!kelas) return;
+    if (!kelas || kelas === 'ALL') return;
     setLoadingReminder(true);
     setReminderError('');
     try {
@@ -175,13 +193,13 @@ export function WaliWahaModal({
   }, [kelas]);
 
   useEffect(() => {
-    if (!open || !kelas) return;
+    if (!open || !kelas || kelas === 'ALL') return;
     void loadReminderPreview();
   }, [open, kelas, loadReminderPreview]);
 
   // Lazy-fetch missing data for selected image template
   useEffect(() => {
-    if (!open || mode !== 'image' || !kelas) return;
+    if (!open || mode !== 'image' || !kelas || kelas === 'ALL') return;
     let active = true;
 
     const ensureData = async () => {
@@ -309,16 +327,52 @@ export function WaliWahaModal({
       setCaption(
         `Rekap Progres Kelengkapan Nilai Kelas *${kelas}* (${judul}).\nStatus saat ini: ${done}/${total} mapel lengkap.`
       );
+    } else if (imageTemplate === 'remidi_guru') {
+      const rows = remidiGuruRows || [];
+      const selesai = rows.filter((r) => r.belumInput === 0).length;
+      const belum = rows.length - selesai;
+      const scopeLabel = remidiGuruKelasLabel || (isAllClassesMode ? 'Semua Kelas' : `Kelas ${kelas}`);
+      setCaption(
+        `Monitoring Input Nilai Remidi per Guru — *${scopeLabel}*${remidiGuruMapelLabel ? ` (${remidiGuruMapelLabel})` : ''}.\n` +
+          `Status: ${selesai}/${rows.length} guru selesai input` +
+          `${belum > 0 ? `, ${belum} guru belum lengkap.` : '.'}` +
+          `${remidiGuruDeadlineText ? `\n${remidiGuruDeadlineText}` : ''}`
+      );
     } else {
       setCaption(
         `Rekap Daftar Remidi Siswa Kelas *${kelas}* (${judul}). Total ${loadedRemidi.length} item di bawah KKM.`
       );
     }
-  }, [open, imageTemplate, kelas, pengaturan?.judul_sumatif, loadedCells, loadedRemidi, captionEdited]);
+  }, [
+    open,
+    imageTemplate,
+    kelas,
+    isAllClassesMode,
+    pengaturan?.judul_sumatif,
+    loadedCells,
+    loadedRemidi,
+    remidiGuruRows,
+    remidiGuruKelasLabel,
+    remidiGuruMapelLabel,
+    remidiGuruDeadlineText,
+    captionEdited,
+  ]);
 
   // Generate PNG data URL
   const previewImageUrl = useMemo(() => {
     if (!open || mode !== 'image' || loadingImageData || !pengaturan) return '';
+    if (imageTemplate === 'remidi_guru') {
+      const rows = remidiGuruRows || [];
+      if (rows.length === 0) return '';
+      return generateRemidiGuruRekapPng({
+        kelasLabel: remidiGuruKelasLabel || (isAllClassesMode ? 'Semua Kelas' : `Kelas ${kelas}`),
+        mapelLabel: remidiGuruMapelLabel,
+        pengaturan,
+        rows,
+        senderLabel,
+        deadlineText: remidiGuruDeadlineText,
+      });
+    }
     if (imageTemplate === 'kelengkapan') {
       if (loadedCells.length === 0) return '';
       return generateKelengkapanRekapPng({
@@ -335,7 +389,24 @@ export function WaliWahaModal({
       remidiItems: loadedRemidi,
       waliNama: user.kelas_wali === kelas ? user.nama : undefined,
     });
-  }, [open, mode, loadingImageData, imageTemplate, loadedCells, loadedRemidi, kelas, pengaturan, user, cpTpAktif]);
+  }, [
+    open,
+    mode,
+    loadingImageData,
+    imageTemplate,
+    loadedCells,
+    loadedRemidi,
+    remidiGuruRows,
+    remidiGuruKelasLabel,
+    remidiGuruMapelLabel,
+    remidiGuruDeadlineText,
+    senderLabel,
+    isAllClassesMode,
+    kelas,
+    pengaturan,
+    user,
+    cpTpAktif,
+  ]);
 
   if (!open) return null;
 
@@ -388,9 +459,11 @@ export function WaliWahaModal({
       : selectedGroupObj?.nama || 'Grup WA';
 
   const downloadFilename =
-    imageTemplate === 'kelengkapan'
-      ? `rekap-kelengkapan-${kelas}.png`
-      : `daftar-remidi-${kelas}.png`;
+    imageTemplate === 'remidi_guru'
+      ? `monitoring-remidi-guru-${isAllClassesMode ? 'semua-kelas' : kelas.replace(/\s+/g, '_')}.png`
+      : imageTemplate === 'kelengkapan'
+        ? `rekap-kelengkapan-${kelas}.png`
+        : `daftar-remidi-${kelas}.png`;
 
   const handleSendImage = async () => {
     if (!previewImageUrl || !resolvedTarget || sendingImage) return;
@@ -428,7 +501,9 @@ export function WaliWahaModal({
         <div className="px-4 py-3.5 sm:px-6 sm:py-4 border-b border-slate-200 flex items-start justify-between gap-3 shrink-0">
           <div>
             <div className="text-[11px] font-semibold text-teal-700">
-              WhatsApp Wali Kelas · Kelas {kelas}
+              {isAllClassesMode
+                ? 'WhatsApp Monitoring · Semua Kelas'
+                : `WhatsApp Wali Kelas · Kelas ${kelas}`}
             </div>
             <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
               {mode === 'reminder'
@@ -447,34 +522,36 @@ export function WaliWahaModal({
         </div>
 
         {/* Mode Switcher */}
-        <div className="px-4 py-2.5 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
-          <div className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setMode('reminder')}
-              className={`min-h-[36px] px-3 sm:px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                mode === 'reminder'
-                  ? 'bg-white text-teal-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <MessageSquareText className="w-4 h-4 shrink-0" />
-              <span>Ingatkan Guru</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('image')}
-              className={`min-h-[36px] px-3 sm:px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                mode === 'image'
-                  ? 'bg-white text-teal-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ImageIcon className="w-4 h-4 shrink-0" />
-              <span>Share Gambar Rekap</span>
-            </button>
+        {!isAllClassesMode && (
+          <div className="px-4 py-2.5 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
+            <div className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setMode('reminder')}
+                className={`min-h-[36px] px-3 sm:px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  mode === 'reminder'
+                    ? 'bg-white text-teal-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <MessageSquareText className="w-4 h-4 shrink-0" />
+                <span>Ingatkan Guru</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('image')}
+                className={`min-h-[36px] px-3 sm:px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  mode === 'image'
+                    ? 'bg-white text-teal-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ImageIcon className="w-4 h-4 shrink-0" />
+                <span>Share Gambar Rekap</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Body */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
@@ -680,35 +757,55 @@ export function WaliWahaModal({
             /* MODE: SHARE GAMBAR REKAP KE GRUP WA */
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCaptionEdited(false);
-                      setImageTemplate('kelengkapan');
-                    }}
-                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
-                      imageTemplate === 'kelengkapan'
-                        ? 'bg-white text-teal-800 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Progres Kelengkapan Kelas
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCaptionEdited(false);
-                      setImageTemplate('remidi');
-                    }}
-                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
-                      imageTemplate === 'remidi'
-                        ? 'bg-white text-teal-800 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Daftar Remidi Siswa
-                  </button>
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl">
+                  {!isAllClassesMode && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCaptionEdited(false);
+                          setImageTemplate('kelengkapan');
+                        }}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                          imageTemplate === 'kelengkapan'
+                            ? 'bg-white text-teal-800 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Progres Kelengkapan Kelas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCaptionEdited(false);
+                          setImageTemplate('remidi');
+                        }}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                          imageTemplate === 'remidi'
+                            ? 'bg-white text-teal-800 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Daftar Remidi Siswa
+                      </button>
+                    </>
+                  )}
+                  {(remidiGuruRows !== undefined || imageTemplate === 'remidi_guru') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCaptionEdited(false);
+                        setImageTemplate('remidi_guru');
+                      }}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                        imageTemplate === 'remidi_guru'
+                          ? 'bg-white text-teal-800 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Monitoring Remidi Guru
+                    </button>
+                  )}
                 </div>
 
                 {previewImageUrl && (

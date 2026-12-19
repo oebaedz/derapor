@@ -2107,14 +2107,27 @@ export function createApiApp(): express.Express {
     const user = req.user!;
     const filterKelas = String(req.query.kelas || '').trim();
     const filterMapelId = String(req.query.mapelId || '').trim();
+    const includeTuntas = String(req.query.include_tuntas || '').trim() === 'true';
 
-    const [pengaturan, userMappings, mapelRows] = await Promise.all([
+    const [pengaturan, userMappings, allMappings, profiles, mapelRows] = await Promise.all([
       dbGetPengaturan(),
       user.role === 'admin' ? Promise.resolve([]) : dbListGuruMapel(user.id),
+      dbListGuruMapel(),
+      dbListProfiles(true),
       dbListMapel(true),
     ]);
     const hasMonitoringAll =
       user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
+
+    const profileNameMap = new Map(profiles.map((p) => [p.id, p.nama]));
+    const guruByCell = new Map<string, string[]>();
+    for (const gm of allMappings) {
+      const key = `${gm.kelas}|${gm.mapel_id}`;
+      const list = guruByCell.get(key) || [];
+      const gName = profileNameMap.get(gm.guru_id);
+      if (gName && !list.includes(gName)) list.push(gName);
+      guruByCell.set(key, list);
+    }
 
     let siswaRows: Awaited<ReturnType<typeof dbListSiswa>> = [];
     if (filterKelas) {
@@ -2173,7 +2186,11 @@ export function createApiApp(): express.Express {
           hanyaSas: m.hanya_sas,
           kkm: m.kkm,
         });
-        if (calc.nilai_akhir !== null && calc.remidi) {
+        const shouldInclude = includeTuntas
+          ? calc.nilai_akhir !== null &&
+            (calc.perlu_remidi || calc.remidi || calc.nilai_remidi !== null)
+          : calc.nilai_akhir !== null && calc.remidi;
+        if (shouldInclude && calc.nilai_akhir !== null) {
           items.push({
             siswa_id: s.id,
             siswa_nama: s.nama,
@@ -2188,6 +2205,10 @@ export function createApiApp(): express.Express {
             nilai_remidi: calc.nilai_remidi,
             nilai_akhir_murni: calc.nilai_akhir_murni,
             nilai_akhir: calc.nilai_akhir,
+            perlu_remidi: calc.perlu_remidi,
+            tuntas_remidi: calc.tuntas_remidi,
+            remidi: calc.remidi,
+            guru_names: guruByCell.get(`${s.kelas}|${m.id}`) || [],
           });
         }
       }
@@ -2265,9 +2286,17 @@ export function createApiApp(): express.Express {
       siswaByKelas.set(s.kelas, list);
     }
 
-    const nilaiIndex = new Map<string, {sas: number | null; rt: number | null; rph: number | null}>();
+    const nilaiIndex = new Map<
+      string,
+      {sas: number | null; rt: number | null; rph: number | null; nilai_remidi: number | null}
+    >();
     for (const n of nilaiRows) {
-      nilaiIndex.set(`${n.siswa_id}|${n.mapel_id}`, {sas: n.sas, rt: n.rt, rph: n.rph});
+      nilaiIndex.set(`${n.siswa_id}|${n.mapel_id}`, {
+        sas: n.sas,
+        rt: n.rt,
+        rph: n.rph,
+        nilai_remidi: n.nilai_remidi ?? null,
+      });
     }
 
     const capaianFilledSet = new Set<string>();
@@ -2286,19 +2315,47 @@ export function createApiApp(): express.Express {
         let nilaiAkhirTerisi = 0;
         let terisi = 0;
         let capaianTerisi = 0;
+        let perluRemidi = 0;
+        let remidiTerisi = 0;
+        let remidiBelum = 0;
+        let tuntasRemidi = 0;
+        let masihRemidi = 0;
         for (const sid of sIds) {
           const val = nilaiIndex.get(`${sid}|${m.id}`);
           const sas = val?.sas ?? null;
           const rt = val?.rt ?? null;
           const rph = val?.rph ?? null;
+          const nilaiRemidi = val?.nilai_remidi ?? null;
           if (!m.hanya_sas && rt !== null && rph !== null) {
             rtRphTerisi++;
           }
           if (sas !== null) {
             sasTerisi++;
           }
-          if (computeNilaiAkhir(sas, rt, rph, m.hanya_sas) !== null) {
+          const calc = computeNilaiBundle({
+            sas,
+            rt,
+            rph,
+            nilaiRemidi,
+            hanyaSas: m.hanya_sas,
+            kkm: m.kkm,
+          });
+          if (calc.nilai_akhir_murni !== null) {
             nilaiAkhirTerisi++;
+          }
+          if (calc.perlu_remidi) {
+            perluRemidi++;
+            if (calc.nilai_remidi !== null) {
+              remidiTerisi++;
+            } else {
+              remidiBelum++;
+            }
+            if (calc.tuntas_remidi) {
+              tuntasRemidi++;
+            }
+          }
+          if (calc.remidi) {
+            masihRemidi++;
           }
           if (isInputLengkap(sas, rt, rph, m.hanya_sas)) {
             terisi++;
@@ -2322,6 +2379,11 @@ export function createApiApp(): express.Express {
           guru_names: guruByCell.get(`${k.nama}|${m.id}`) || [],
           tp_count: tpRes.counts.get(`${k.nama}|${m.id}`) || 0,
           capaian_terisi: capaianTerisi,
+          perlu_remidi: perluRemidi,
+          remidi_terisi: remidiTerisi,
+          remidi_belum: remidiBelum,
+          tuntas_remidi: tuntasRemidi,
+          masih_remidi: masihRemidi,
         });
       }
     }
