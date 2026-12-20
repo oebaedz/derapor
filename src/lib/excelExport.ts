@@ -43,7 +43,167 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
   const legerSheetName = isAllClasses ? 'Leger Semua Kelas' : `Leger ${leger.kelas}`.slice(0, 31);
   XLSX.utils.book_append_sheet(wb, wsLeger, legerSheetName);
 
-  // Sheet 2: Rincian Ujian / RT / RPH / Remidi
+  // Sheet 2: Leger Semua Mapel + Jumlah, Rata-rata, Rank Kelas
+  const mapelCount = leger.mapel_list.length;
+  const firstMapelColIdx = 3; // No (0), Kelas (1), Nama Siswa (2), Mapel... (3+)
+  const lastMapelColIdx = firstMapelColIdx + mapelCount - 1;
+  const jumlahColIdx = firstMapelColIdx + mapelCount + 1; // after 'Mapel Terisi'
+  const rataColIdx = jumlahColIdx + 1;
+  const rankColIdx = rataColIdx + 1;
+
+  const studentStats = leger.students.map((st, rowIdx) => {
+    let sum = 0;
+    let count = 0;
+    const mapelVals = leger.mapel_list.map((m) => {
+      const c = st.nilai_by_mapel[m.id];
+      if (!c || c.hidden || typeof c.nilai_akhir !== 'number' || !Number.isFinite(c.nilai_akhir)) {
+        return '';
+      }
+      sum += c.nilai_akhir;
+      count += 1;
+      return c.nilai_akhir;
+    });
+    const roundedSum = count > 0 ? Math.round(sum * 100) / 100 : null;
+    const roundedAvg = count > 0 ? Math.round((sum / count) * 100) / 100 : null;
+    return {
+      rowIdx,
+      kelas: st.kelas,
+      nama: st.nama,
+      mapelVals,
+      filledLabel: `${st.terisi_mapel}/${st.total_mapel}`,
+      count,
+      sum: roundedSum,
+      avg: roundedAvg,
+    };
+  });
+
+  // Group indices by kelas to compute per-class competition ranking (1, 2, 2, 4) by Jumlah desc
+  const indicesByKelas = new Map<string, number[]>();
+  for (const stat of studentStats) {
+    const bucket = indicesByKelas.get(stat.kelas);
+    if (bucket) bucket.push(stat.rowIdx);
+    else indicesByKelas.set(stat.kelas, [stat.rowIdx]);
+  }
+
+  const rankByRowIdx = new Map<number, number>();
+  const contiguousRangeByKelas = new Map<string, {startRow: number; endRow: number} | null>();
+
+  for (const [kelasKey, indices] of indicesByKelas.entries()) {
+    // Check if rows for this class are contiguous (1-based Excel row = rowIdx + 2)
+    let isContiguous = indices.length > 0;
+    for (let i = 1; i < indices.length; i++) {
+      if (indices[i] !== indices[i - 1] + 1) {
+        isContiguous = false;
+        break;
+      }
+    }
+    contiguousRangeByKelas.set(
+      kelasKey,
+      isContiguous
+        ? {
+            startRow: indices[0] + 2,
+            endRow: indices[indices.length - 1] + 2,
+          }
+        : null
+    );
+
+    const scored = indices
+      .map((i) => studentStats[i])
+      .filter((s) => s.sum !== null)
+      .sort((a, b) => (b.sum ?? 0) - (a.sum ?? 0));
+
+    let currentRank = 0;
+    let prevSum: number | null = null;
+    scored.forEach((s, pos) => {
+      if (prevSum === null || s.sum !== prevSum) {
+        currentRank = pos + 1;
+        prevSum = s.sum;
+      }
+      rankByRowIdx.set(s.rowIdx, currentRank);
+    });
+  }
+
+  const rankHeaders = [
+    'No',
+    'Kelas',
+    'Nama Siswa',
+    ...leger.mapel_list.map((m) => m.nama),
+    'Mapel Terisi',
+    'Jumlah',
+    'Rata-rata',
+    'Rank Kelas',
+  ];
+  const rankRows: Array<Array<string | number>> = studentStats.map((s, idx) => [
+    idx + 1,
+    s.kelas,
+    s.nama,
+    ...s.mapelVals,
+    s.filledLabel,
+    s.sum !== null ? s.sum : '',
+    s.avg !== null ? s.avg : '',
+    rankByRowIdx.get(s.rowIdx) ?? '',
+  ]);
+  const rankAoa = [rankHeaders, ...rankRows];
+  const wsRank = XLSX.utils.aoa_to_sheet(rankAoa);
+
+  if (mapelCount > 0 && studentStats.length > 0) {
+    const firstMapelCol = XLSX.utils.encode_col(firstMapelColIdx);
+    const lastMapelCol = XLSX.utils.encode_col(lastMapelColIdx);
+    const jumlahCol = XLSX.utils.encode_col(jumlahColIdx);
+    const rataCol = XLSX.utils.encode_col(rataColIdx);
+    const rankCol = XLSX.utils.encode_col(rankColIdx);
+
+    for (const s of studentStats) {
+      if (s.sum === null || s.avg === null) continue;
+      const excelRow = s.rowIdx + 2;
+      const sumAddr = `${jumlahCol}${excelRow}`;
+      const avgAddr = `${rataCol}${excelRow}`;
+      const rankAddr = `${rankCol}${excelRow}`;
+      const mapelRange = `${firstMapelCol}${excelRow}:${lastMapelCol}${excelRow}`;
+
+      wsRank[sumAddr] = {
+        t: 'n',
+        v: s.sum,
+        f: `SUM(${mapelRange})`,
+        z: '0.##',
+      };
+      wsRank[avgAddr] = {
+        t: 'n',
+        v: s.avg,
+        f: `IF(COUNT(${mapelRange})=0,"",AVERAGE(${mapelRange}))`,
+        z: '0.00',
+      };
+
+      const rankVal = rankByRowIdx.get(s.rowIdx);
+      if (rankVal !== undefined) {
+        const classRange = contiguousRangeByKelas.get(s.kelas);
+        if (classRange) {
+          const sumRange = `$${jumlahCol}$${classRange.startRow}:$${jumlahCol}$${classRange.endRow}`;
+          wsRank[rankAddr] = {
+            t: 'n',
+            v: rankVal,
+            f: `IF(${sumAddr}="","",RANK(${sumAddr},${sumRange},0))`,
+            z: '0',
+          };
+        } else {
+          wsRank[rankAddr] = {
+            t: 'n',
+            v: rankVal,
+            z: '0',
+          };
+        }
+      }
+    }
+  }
+
+  wsRank['!cols'] = computeColWidths(rankAoa);
+  if (rankRows.length > 0) {
+    const lastCol = XLSX.utils.encode_col(rankHeaders.length - 1);
+    wsRank['!autofilter'] = {ref: `A1:${lastCol}${rankAoa.length}`};
+  }
+  XLSX.utils.book_append_sheet(wb, wsRank, 'Leger & Rank Kelas');
+
+  // Sheet 3: Rincian Ujian / RT / RPH / Remidi
   const detailHeaders = [
     'No',
     'Kelas',

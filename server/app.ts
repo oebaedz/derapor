@@ -6280,6 +6280,276 @@ export function createApiApp(): express.Express {
     res.json({saved: sanitizedRows.length, rows: sanitizedRows});
   });
 
+  app.get('/api/ekskul/candidates', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const ekskulId = String(req.query.ekskulId || '').trim();
+    if (!ekskulId) {
+      res.status(400).json({error: 'Parameter ekskulId wajib diisi.'});
+      return;
+    }
+
+    const [pengaturan, ekBundle, pembinaBundle, kelasRows, allSiswaRes, raporEkBundle] =
+      await Promise.all([
+        dbGetPengaturan(),
+        dbListEkskul(true),
+        dbListPembinaEkskul(),
+        dbListKelas(true),
+        dbListSiswaIdentitas(undefined, true),
+        dbListAllRaporEkskul(),
+      ]);
+
+    const ekskul = ekBundle.rows.find((item) => item.id === ekskulId);
+    if (!ekskul) {
+      res.status(404).json({error: 'Ekstrakurikuler tidak ditemukan.'});
+      return;
+    }
+
+    const isAssignedPembina = pembinaBundle.rows.some(
+      (p) => p.ekskul_id === ekskul.id && p.pembina_id === user.id
+    );
+    if (user.role !== 'admin') {
+      if (!isAssignedPembina) {
+        res.status(403).json({error: 'Anda tidak dipetakan sebagai Pembina ekstrakurikuler ini.'});
+        return;
+      }
+      if (!hasPermission(user, pengaturan, 'ekskul.edit_own')) {
+        res.status(403).json({error: 'Peran atau akun Anda tidak memiliki izin mengelola anggota ekstrakurikuler.'});
+        return;
+      }
+      if (!pengaturan.input_dibuka && !pengaturan.menu_rapor_aktif) {
+        res.status(403).json({
+          error: 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.',
+          locked: true,
+        });
+        return;
+      }
+    }
+
+    const targetNameNorm = ekskul.nama.trim().toLowerCase();
+    const existingMemberIds = new Set<string>();
+    for (const ex of raporEkBundle.rows) {
+      if (ex.ekskul_id === ekskul.id || ex.nama_ekskul.trim().toLowerCase() === targetNameNorm) {
+        existingMemberIds.add(ex.siswa_id);
+      }
+    }
+
+    const kelasOrderMap = new Map(kelasRows.map((k) => [k.nama, k.urutan]));
+    const activeKelas = kelasRows
+      .filter((k) => k.aktif)
+      .sort((a, b) => a.urutan - b.urutan || a.nama.localeCompare(b.nama))
+      .map((k) => k.nama);
+
+    const candidates = allSiswaRes.rows
+      .filter((s) => s.aktif && !existingMemberIds.has(s.id))
+      .map((s) => ({
+        id: s.id,
+        nama: s.nama,
+        kelas: s.kelas,
+        nisn: s.nisn || '',
+      }))
+      .sort(
+        (a, b) =>
+          (kelasOrderMap.get(a.kelas) ?? 999) - (kelasOrderMap.get(b.kelas) ?? 999) ||
+          a.kelas.localeCompare(b.kelas) ||
+          a.nama.localeCompare(b.nama)
+      );
+
+    res.json({
+      ekskul_id: ekskul.id,
+      ekskul_nama: ekskul.nama,
+      kelas_list: activeKelas,
+      candidates,
+    });
+  });
+
+  app.post('/api/ekskul/members', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const ekskulId = String(req.body?.ekskul_id || '').trim();
+    const rawIds = Array.isArray(req.body?.siswa_ids) ? req.body.siswa_ids : [];
+    const singleId = typeof req.body?.siswa_id === 'string' ? req.body.siswa_id.trim() : '';
+    const requestedIds = Array.from(
+      new Set(
+        [...rawIds, ...(singleId ? [singleId] : [])]
+          .map((id) => String(id ?? '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 100);
+
+    if (!ekskulId || requestedIds.length === 0) {
+      res.status(400).json({error: 'ekskul_id dan minimal satu siswa_id wajib diisi.'});
+      return;
+    }
+
+    const [pengaturan, ekBundle, pembinaBundle, allSiswaRes, raporEkBundle] = await Promise.all([
+      dbGetPengaturan(),
+      dbListEkskul(true),
+      dbListPembinaEkskul(),
+      dbListSiswaIdentitas(undefined, true),
+      dbListAllRaporEkskul(),
+    ]);
+
+    const ekskul = ekBundle.rows.find((item) => item.id === ekskulId);
+    if (!ekskul) {
+      res.status(404).json({error: 'Ekstrakurikuler tidak ditemukan.'});
+      return;
+    }
+    if (!ekskul.aktif) {
+      res.status(400).json({error: 'Ekstrakurikuler ini sedang diarsipkan.'});
+      return;
+    }
+
+    const isAssignedPembina = pembinaBundle.rows.some(
+      (p) => p.ekskul_id === ekskul.id && p.pembina_id === user.id
+    );
+    if (user.role !== 'admin') {
+      if (!isAssignedPembina) {
+        res.status(403).json({error: 'Anda tidak dipetakan sebagai Pembina ekstrakurikuler ini.'});
+        return;
+      }
+      if (!hasPermission(user, pengaturan, 'ekskul.edit_own')) {
+        res.status(403).json({error: 'Peran atau akun Anda tidak memiliki izin mengelola anggota ekstrakurikuler.'});
+        return;
+      }
+      if (!pengaturan.input_dibuka && !pengaturan.menu_rapor_aktif) {
+        res.status(403).json({
+          error: 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.',
+          locked: true,
+        });
+        return;
+      }
+    }
+
+    const activeSiswaById = new Map(
+      allSiswaRes.rows.filter((s) => s.aktif).map((s) => [s.id, s])
+    );
+    const validIds = requestedIds.filter((id) => activeSiswaById.has(id));
+    if (validIds.length === 0) {
+      res.status(400).json({error: 'Tidak ada siswa aktif yang valid untuk ditambahkan.'});
+      return;
+    }
+
+    const result = await dbBatchUpsertEkskulMembers({
+      rows: validIds.map((siswaId) => ({
+        siswa_id: siswaId,
+        ekskul_id: ekskul.id,
+        ekskul_nama: ekskul.nama,
+      })),
+      userId: user.id,
+    });
+
+    const targetNameNorm = ekskul.nama.trim().toLowerCase();
+    const existingBySiswa = new Map<string, {predikat: string; keterangan: string; updated_at: string | null}>();
+    for (const ex of raporEkBundle.rows) {
+      if (ex.ekskul_id === ekskul.id || ex.nama_ekskul.trim().toLowerCase() === targetNameNorm) {
+        existingBySiswa.set(ex.siswa_id, {
+          predikat: ex.predikat || '',
+          keterangan: ex.keterangan || '',
+          updated_at: ex.updated_at || null,
+        });
+      }
+    }
+
+    const addedRows: EkskulSheetStudentRow[] = validIds.map((id) => {
+      const s = activeSiswaById.get(id)!;
+      const prev = existingBySiswa.get(id);
+      return {
+        siswa_id: s.id,
+        nama: s.nama,
+        kelas: s.kelas,
+        nisn: s.nisn || '',
+        predikat: prev?.predikat || '',
+        keterangan: prev?.keterangan || '',
+        updated_at: prev?.updated_at || new Date().toISOString(),
+      };
+    });
+
+    void dbAppendActivityLog({
+      kategori: 'rapor_status',
+      aksi: 'tambah_anggota_ekskul',
+      pelaku_id: user.id,
+      pelaku_nama: user.nama,
+      pelaku_role: user.role,
+      ringkasan: `Menambahkan ${addedRows.length} siswa ke ekstrakurikuler ${ekskul.nama}.`,
+      detail: {
+        ekskul_id: ekskul.id,
+        ekskul_nama: ekskul.nama,
+        added: result.inserted,
+        updated: result.updated,
+        total_requested: validIds.length,
+      },
+    });
+
+    res.json({
+      added: result.inserted,
+      updated: result.updated,
+      rows: addedRows,
+    });
+  });
+
+  app.delete('/api/ekskul/members', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const ekskulId = String(req.body?.ekskul_id || '').trim();
+    const siswaId = String(req.body?.siswa_id || '').trim();
+    if (!ekskulId || !siswaId) {
+      res.status(400).json({error: 'ekskul_id dan siswa_id wajib diisi.'});
+      return;
+    }
+
+    const [pengaturan, ekBundle, pembinaBundle, allSiswaRes] = await Promise.all([
+      dbGetPengaturan(),
+      dbListEkskul(true),
+      dbListPembinaEkskul(),
+      dbListSiswaIdentitas(undefined, true),
+    ]);
+
+    const ekskul = ekBundle.rows.find((item) => item.id === ekskulId);
+    if (!ekskul) {
+      res.status(404).json({error: 'Ekstrakurikuler tidak ditemukan.'});
+      return;
+    }
+
+    const isAssignedPembina = pembinaBundle.rows.some(
+      (p) => p.ekskul_id === ekskul.id && p.pembina_id === user.id
+    );
+    if (user.role !== 'admin') {
+      if (!isAssignedPembina) {
+        res.status(403).json({error: 'Anda tidak dipetakan sebagai Pembina ekstrakurikuler ini.'});
+        return;
+      }
+      if (!hasPermission(user, pengaturan, 'ekskul.edit_own')) {
+        res.status(403).json({error: 'Peran atau akun Anda tidak memiliki izin mengelola anggota ekstrakurikuler.'});
+        return;
+      }
+      if (!pengaturan.input_dibuka && !pengaturan.menu_rapor_aktif) {
+        res.status(403).json({
+          error: 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.',
+          locked: true,
+        });
+        return;
+      }
+    }
+
+    await dbRemoveEkskulMember(siswaId, ekskul.id, ekskul.nama);
+    const siswa = allSiswaRes.rows.find((s) => s.id === siswaId);
+
+    void dbAppendActivityLog({
+      kategori: 'rapor_status',
+      aksi: 'hapus_anggota_ekskul',
+      pelaku_id: user.id,
+      pelaku_nama: user.nama,
+      pelaku_role: user.role,
+      ringkasan: `Mengeluarkan ${siswa?.nama || siswaId} dari ekstrakurikuler ${ekskul.nama}.`,
+      detail: {
+        ekskul_id: ekskul.id,
+        ekskul_nama: ekskul.nama,
+        siswa_id: siswaId,
+        siswa_nama: siswa?.nama || '',
+      },
+    });
+
+    res.json({deleted: true, siswa_id: siswaId});
+  });
+
   // ================== FASE 3: RAPOR WALI KELAS (NON-MAPEL) ==================
 
   app.get('/api/rapor/kelas-data', requireAuth, async (req: AuthedRequest, res) => {

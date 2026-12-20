@@ -20,8 +20,6 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="NilaiSumatif" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="icon" href="/icon.svg" />
     <script>
       (function () {
         try {
@@ -36,13 +34,19 @@
             if (appleTitle) appleTitle.setAttribute('content', app);
           }
           if (b && b.logo_url) {
-            var icon = document.querySelector("link[rel='icon']");
-            if (icon) {
-              icon.removeAttribute('type');
-              icon.setAttribute('href', b.logo_url);
-            }
-            var touch = document.querySelector("link[rel='apple-touch-icon']");
-            if (touch) touch.setAttribute('href', b.logo_url);
+            var upsert = function (rel, href) {
+              var el = document.querySelector("link[rel='" + rel + "']");
+              if (!el) {
+                el = document.createElement('link');
+                el.setAttribute('rel', rel);
+                document.head.appendChild(el);
+              }
+              el.removeAttribute('type');
+              el.setAttribute('href', href);
+            };
+            upsert('icon', b.logo_url);
+            upsert('shortcut icon', b.logo_url);
+            upsert('apple-touch-icon', b.logo_url);
           }
         } catch (e) {}
       })();

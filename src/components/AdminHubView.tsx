@@ -3122,7 +3122,7 @@ export function AdminHubView({
                       className="w-10 h-10 object-contain"
                     />
                   ) : (
-                    <BookOpenCheck className="w-6 h-6 text-teal-700" />
+                    <ImagePlus className="w-5 h-5 text-slate-400" />
                   )}
                 </div>
                 <div>
@@ -3154,7 +3154,7 @@ export function AdminHubView({
                       className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs text-slate-600 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Reset Default</span>
+                      <span>Hapus Logo</span>
                     </button>
                   )}
                 </div>

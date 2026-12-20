@@ -5,7 +5,6 @@
 
 import {
   Award,
-  BookOpenCheck,
   ClipboardList,
   LayoutDashboard,
   LogOut,
@@ -228,9 +227,20 @@ function applyDocumentBranding(branding: PengaturanData): void {
     appleTitle.content = appTitle;
   }
 
-  const iconHref = branding.logo_url || '/icon.svg';
+  const iconHref = branding.logo_url?.trim() || '';
+  const removeIconLink = (rel: string) => {
+    const link = document.querySelector<HTMLLinkElement>(`link[rel='${rel}']`);
+    if (link) link.remove();
+  };
+
+  if (!iconHref) {
+    removeIconLink('icon');
+    removeIconLink('shortcut icon');
+    removeIconLink('apple-touch-icon');
+    return;
+  }
+
   const isSvg =
-    iconHref === '/icon.svg' ||
     /\.svg(\?.*)?$/i.test(iconHref) ||
     /^data:image\/svg\+xml/i.test(iconHref);
 
@@ -251,7 +261,7 @@ function applyDocumentBranding(branding: PengaturanData): void {
 
   upsertIconLink('icon', iconHref, isSvg);
   upsertIconLink('shortcut icon', iconHref, isSvg);
-  upsertIconLink('apple-touch-icon', branding.logo_url || '/apple-touch-icon.png', false);
+  upsertIconLink('apple-touch-icon', iconHref, false);
 }
 
 function BootShellSkeleton({
@@ -276,13 +286,25 @@ function BootShellSkeleton({
                 className="w-8 h-8 rounded-lg object-contain shrink-0"
               />
             ) : (
-              <BookOpenCheck className="w-5 h-5 text-teal-700 shrink-0" />
+              <div
+                aria-hidden="true"
+                className="w-8 h-8 rounded-lg bg-slate-200 animate-pulse shrink-0"
+              />
             )}
-            <div className="min-w-0 leading-tight">
-              <div className="font-display font-bold text-base text-slate-900 truncate">
-                {appName}
-              </div>
-              <div className="text-[11px] text-slate-500 truncate">{schoolName}</div>
+            <div className="min-w-0 flex-1 leading-tight">
+              {branding ? (
+                <>
+                  <div className="font-display font-bold text-base text-slate-900 truncate">
+                    {appName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">{schoolName}</div>
+                </>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="h-3.5 w-24 rounded bg-slate-200 animate-pulse" />
+                  <div className="h-2.5 w-32 rounded bg-slate-100 animate-pulse" />
+                </div>
+              )}
             </div>
           </div>
           <div className="p-4 space-y-2">
@@ -302,13 +324,25 @@ function BootShellSkeleton({
                   className="w-6 h-6 rounded-md object-contain shrink-0"
                 />
               ) : (
-                <BookOpenCheck className="w-4 h-4 text-teal-700 shrink-0" />
+                <div
+                  aria-hidden="true"
+                  className="w-6 h-6 rounded-md bg-slate-200 animate-pulse shrink-0"
+                />
               )}
               <div className="min-w-0 leading-tight">
-                <div className="font-display font-bold text-xs sm:text-sm text-slate-900 truncate">
-                  {appName}
-                </div>
-                <div className="text-[10px] text-slate-500 truncate">{schoolName}</div>
+                {branding ? (
+                  <>
+                    <div className="font-display font-bold text-xs sm:text-sm text-slate-900 truncate">
+                      {appName}
+                    </div>
+                    <div className="text-[10px] text-slate-500 truncate">{schoolName}</div>
+                  </>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="h-3 w-20 rounded bg-slate-200 animate-pulse" />
+                    <div className="h-2 w-28 rounded bg-slate-100 animate-pulse" />
+                  </div>
+                )}
               </div>
             </div>
             <div className="hidden lg:block h-4 w-48 rounded-md bg-slate-100 animate-pulse" />
@@ -343,15 +377,27 @@ function BootShellSkeleton({
                 className="w-7 h-7 rounded-md object-contain shrink-0"
               />
             ) : (
-              <BookOpenCheck className="w-5 h-5 text-teal-700 shrink-0" />
+              <div
+                aria-hidden="true"
+                className="w-7 h-7 rounded-md bg-slate-200 animate-pulse shrink-0"
+              />
             )}
             <div className="min-w-0 leading-tight">
-              <div className="font-display font-bold text-sm sm:text-base text-slate-900 truncate">
-                {appName}
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-slate-500 truncate">
-                {schoolName}
-              </div>
+              {branding ? (
+                <>
+                  <div className="font-display font-bold text-sm sm:text-base text-slate-900 truncate">
+                    {appName}
+                  </div>
+                  <div className="text-[10px] sm:text-[11px] text-slate-500 truncate">
+                    {schoolName}
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="h-3.5 w-24 rounded bg-slate-200 animate-pulse" />
+                  <div className="h-2.5 w-36 rounded bg-slate-100 animate-pulse" />
+                </div>
+              )}
             </div>
           </div>
           <div className="h-8 w-20 rounded-lg bg-slate-100 animate-pulse" />
@@ -801,14 +847,12 @@ export default function App() {
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-white border-r border-slate-200 min-h-screen sticky top-0 h-screen print:hidden">
         <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-2.5">
-          {pengaturan.logo_url ? (
+          {pengaturan.logo_url && (
             <img
               src={pengaturan.logo_url}
               alt={appName}
               className="w-8 h-8 rounded-lg object-contain shrink-0"
             />
-          ) : (
-            <BookOpenCheck className="w-5 h-5 text-teal-700 shrink-0" />
           )}
           <div className="min-w-0 leading-tight">
             <div className="font-display font-bold text-base text-slate-900 truncate">
@@ -875,14 +919,12 @@ export default function App() {
         {/* Top Bar Contract (Mobile compact <= 56px, Desktop 3-zone) */}
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 h-14 lg:h-16 px-3 sm:px-6 flex items-center justify-between gap-2 print:hidden">
           <div className="flex items-center gap-2 min-w-0 flex-1 lg:hidden">
-            {pengaturan.logo_url ? (
+            {pengaturan.logo_url && (
               <img
                 src={pengaturan.logo_url}
                 alt={appName}
                 className="w-6 h-6 rounded-md object-contain shrink-0"
               />
-            ) : (
-              <BookOpenCheck className="w-4 h-4 text-teal-700 shrink-0" />
             )}
             <div className="min-w-0 leading-tight">
               <div className="font-display font-bold text-xs sm:text-sm text-slate-900 truncate">

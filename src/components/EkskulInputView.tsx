@@ -3,16 +3,21 @@ import {
   ArrowLeft,
   Award,
   CheckCircle2,
+  Loader2,
   Lock,
   Save,
   Search,
   Sparkles,
+  Trash2,
+  UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
+import {apiFetch, apiFetchCached, getApiCache, invalidateApiCache} from '../lib/api';
 import {readNavViewState, writeViewState} from '../lib/viewStateCache';
-import type {EkskulSheetResponse} from '../types';
+import type {EkskulSheetResponse, EkskulSheetStudentRow} from '../types';
+import {ConfirmDialog} from './ConfirmDialog';
 import {useToast} from './ToastProvider';
 
 interface Props {
@@ -51,6 +56,20 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
   const [drafts, setDrafts] = useState<Record<string, DraftRow>>({});
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Manage members (add / remove) state
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [loadingCandidates, setLoadingCandidates] = useState(false);
+  const [candidates, setCandidates] = useState<
+    Array<{id: string; nama: string; kelas: string; nisn: string}>
+  >([]);
+  const [candidateKelasList, setCandidateKelasList] = useState<string[]>([]);
+  const [candidateSearch, setCandidateSearch] = useState('');
+  const [candidateKelas, setCandidateKelas] = useState('');
+  const [selectedCandidateIds, setSelectedCandidateIds] = useState<Set<string>>(() => new Set());
+  const [addingMembers, setAddingMembers] = useState(false);
+  const [memberToRemove, setMemberToRemove] = useState<EkskulSheetStudentRow | null>(null);
+  const [removingSiswaId, setRemovingSiswaId] = useState<string | null>(null);
 
   const changedRows = useMemo(() => {
     const result: Array<{
@@ -244,11 +263,182 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
           : prev
       );
       setDirty(false);
+      invalidateApiCache(['/api/guru/assignments', '/api/ekskul/sheet']);
       toast.success(`Nilai ekstrakurikuler untuk ${res.saved} siswa berhasil disimpan.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal menyimpan nilai ekstrakurikuler.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openAddMemberModal = async () => {
+    if (!data?.can_edit) return;
+    setShowAddModal(true);
+    setCandidateSearch('');
+    setCandidateKelas('');
+    setSelectedCandidateIds(new Set());
+    setLoadingCandidates(true);
+    try {
+      const res = await apiFetch<{
+        kelas_list: string[];
+        candidates: Array<{id: string; nama: string; kelas: string; nisn: string}>;
+      }>(`/api/ekskul/candidates?ekskulId=${encodeURIComponent(data.ekskul_id)}`);
+      setCandidateKelasList(res.kelas_list);
+      setCandidates(res.candidates);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memuat daftar siswa.');
+      setShowAddModal(false);
+    } finally {
+      setLoadingCandidates(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!showAddModal) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !addingMembers) {
+        setShowAddModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [showAddModal, addingMembers]);
+
+  const filteredCandidates = useMemo(() => {
+    const q = candidateSearch.trim().toLowerCase();
+    return candidates.filter((c) => {
+      if (candidateKelas && c.kelas !== candidateKelas) return false;
+      if (!q) return true;
+      return (
+        c.nama.toLowerCase().includes(q) ||
+        c.kelas.toLowerCase().includes(q) ||
+        c.nisn.toLowerCase().includes(q)
+      );
+    });
+  }, [candidates, candidateSearch, candidateKelas]);
+
+  const toggleCandidate = (id: string) => {
+    setSelectedCandidateIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        if (next.size >= 100) {
+          toast.info('Maksimal 100 siswa per sekali penambahan.');
+          return prev;
+        }
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    const slice = filteredCandidates.slice(0, 100);
+    const allSelected = slice.length > 0 && slice.every((c) => selectedCandidateIds.has(c.id));
+    setSelectedCandidateIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        for (const c of slice) next.delete(c.id);
+      } else {
+        for (const c of slice) {
+          if (next.size >= 100) break;
+          next.add(c.id);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleConfirmAddMembers = async () => {
+    if (!data?.can_edit || selectedCandidateIds.size === 0) return;
+    setAddingMembers(true);
+    try {
+      const res = await apiFetch<{
+        added: number;
+        updated: number;
+        rows: EkskulSheetStudentRow[];
+      }>('/api/ekskul/members', {
+        method: 'POST',
+        body: JSON.stringify({
+          ekskul_id: data.ekskul_id,
+          siswa_ids: Array.from(selectedCandidateIds),
+        }),
+      });
+
+      const kelasOrder = new Map(candidateKelasList.map((k, idx) => [k, idx]));
+      setData((prev) => {
+        if (!prev) return prev;
+        const merged = new Map(prev.rows.map((r) => [r.siswa_id, r]));
+        for (const addedRow of res.rows) {
+          merged.set(addedRow.siswa_id, addedRow);
+        }
+        const sorted = Array.from(merged.values()).sort(
+          (a, b) =>
+            (kelasOrder.get(a.kelas) ?? 999) - (kelasOrder.get(b.kelas) ?? 999) ||
+            a.kelas.localeCompare(b.kelas) ||
+            a.nama.localeCompare(b.nama)
+        );
+        return {...prev, rows: sorted};
+      });
+      setDrafts((prev) => {
+        const next = {...prev};
+        for (const addedRow of res.rows) {
+          if (!next[addedRow.siswa_id]) {
+            next[addedRow.siswa_id] = {
+              siswa_id: addedRow.siswa_id,
+              predikat: addedRow.predikat || '',
+              keterangan: addedRow.keterangan || '',
+            };
+          }
+        }
+        return next;
+      });
+      invalidateApiCache(['/api/guru/assignments', '/api/ekskul/sheet']);
+      setShowAddModal(false);
+      setSelectedCandidateIds(new Set());
+      toast.success(`${res.rows.length} siswa ditambahkan ke ekstrakurikuler ${data.ekskul_nama}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal menambahkan siswa.');
+    } finally {
+      setAddingMembers(false);
+    }
+  };
+
+  const handleConfirmRemoveMember = async () => {
+    if (!data?.can_edit || !memberToRemove) return;
+    const target = memberToRemove;
+    setMemberToRemove(null);
+    setRemovingSiswaId(target.siswa_id);
+    try {
+      await apiFetch('/api/ekskul/members', {
+        method: 'DELETE',
+        body: JSON.stringify({
+          ekskul_id: data.ekskul_id,
+          siswa_id: target.siswa_id,
+        }),
+      });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              rows: prev.rows.filter((item) => item.siswa_id !== target.siswa_id),
+            }
+          : prev
+      );
+      setDrafts((prev) => {
+        if (!(target.siswa_id in prev)) return prev;
+        const next = {...prev};
+        delete next[target.siswa_id];
+        return next;
+      });
+      invalidateApiCache(['/api/guru/assignments', '/api/ekskul/sheet']);
+      toast.info(`${target.nama} dikeluarkan dari ekstrakurikuler ${data.ekskul_nama}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal mengeluarkan siswa.');
+    } finally {
+      setRemovingSiswaId(null);
     }
   };
 
@@ -319,6 +509,17 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
           </div>
 
           <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
+            {data.can_edit && (
+              <button
+                type="button"
+                onClick={() => void openAddMemberModal()}
+                className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-900 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4 text-teal-700" />
+                <span>Tambah Siswa</span>
+              </button>
+            )}
+
             {data.can_edit && data.pengaturan.template_massal_aktif && rows.length > 0 && (
               <button
                 type="button"
@@ -389,8 +590,23 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
 
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         {rows.length === 0 ? (
-          <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
-            Belum ada siswa peserta untuk ekstrakurikuler <strong>{data.ekskul_nama}</strong>. Minta Admin mengimpor daftar anggota di menu Admin &rarr; Ekstrakurikuler.
+          <div className="p-8 text-center space-y-3">
+            <div className="text-xs sm:text-sm text-slate-500">
+              Belum ada siswa peserta untuk ekstrakurikuler <strong>{data.ekskul_nama}</strong>.
+              {data.can_edit
+                ? ' Klik tombol di bawah untuk menambahkan siswa, atau minta Admin mengimpor daftar anggota.'
+                : ' Minta Admin mengimpor daftar anggota di menu Admin → Ekstrakurikuler.'}
+            </div>
+            {data.can_edit && (
+              <button
+                type="button"
+                onClick={() => void openAddMemberModal()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Tambah Siswa</span>
+              </button>
+            )}
           </div>
         ) : filteredRows.length === 0 ? (
           <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
@@ -409,17 +625,35 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
 
                 return (
                   <div key={r.siswa_id} className="p-3.5 space-y-2.5 bg-white">
-                    <div>
-                      <div className="font-semibold text-sm text-slate-900">
-                        <span className="text-slate-400 font-mono text-xs mr-1.5 tabular-nums">
-                          {idx + 1}.
-                        </span>
-                        {r.nama}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm text-slate-900">
+                          <span className="text-slate-400 font-mono text-xs mr-1.5 tabular-nums">
+                            {idx + 1}.
+                          </span>
+                          {r.nama}
+                        </div>
+                        <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                          Kelas {r.kelas}
+                          {r.nisn ? ` · NISN ${r.nisn}` : ''}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                        Kelas {r.kelas}
-                        {r.nisn ? ` · NISN ${r.nisn}` : ''}
-                      </div>
+                      {data.can_edit && (
+                        <button
+                          type="button"
+                          disabled={removingSiswaId === r.siswa_id}
+                          onClick={() => setMemberToRemove(r)}
+                          aria-label={`Keluarkan ${r.nama} dari ${data.ekskul_nama}`}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          {removingSiswaId === r.siswa_id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Keluarkan</span>
+                        </button>
+                      )}
                     </div>
 
                     <div>
@@ -475,7 +709,8 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
                     <th className="py-2.5 px-3 w-12 text-center">No</th>
                     <th className="py-2.5 px-3 min-w-[210px]">Siswa &amp; Kelas Asal</th>
                     <th className="py-2.5 px-3 w-52">Predikat</th>
-                    <th className="py-2.5 px-3 min-w-[320px]">Keterangan Partisipasi</th>
+                    <th className="py-2.5 px-3 min-w-[300px]">Keterangan Partisipasi</th>
+                    {data.can_edit && <th className="py-2.5 px-3 w-28 text-right">Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
@@ -531,6 +766,24 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
                             className="w-full min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
                           />
                         </td>
+                        {data.can_edit && (
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              type="button"
+                              disabled={removingSiswaId === r.siswa_id}
+                              onClick={() => setMemberToRemove(r)}
+                              aria-label={`Keluarkan ${r.nama} dari ${data.ekskul_nama}`}
+                              className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              {removingSiswaId === r.siswa_id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>Keluarkan</span>
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -540,6 +793,190 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
           </>
         )}
       </div>
+
+      {/* Add Member Modal */}
+      {showAddModal && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-slate-900/55 backdrop-blur-xs p-0 sm:p-4"
+          onClick={() => {
+            if (!addingMembers) setShowAddModal(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-ekskul-member-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-xl max-h-[88vh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2
+                  id="add-ekskul-member-title"
+                  className="font-display text-base sm:text-lg font-bold text-slate-900 truncate"
+                >
+                  Tambah Anggota — {data.ekskul_nama}
+                </h2>
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
+                  Pilih siswa aktif yang belum terdaftar di ekstrakurikuler ini.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={addingMembers}
+                onClick={() => setShowAddModal(false)}
+                aria-label="Tutup"
+                className="min-h-[34px] min-w-[34px] rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 sm:px-5 py-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={candidateSearch}
+                  onChange={(e) => setCandidateSearch(e.target.value)}
+                  placeholder="Cari nama siswa / NISN..."
+                  className="w-full min-h-[38px] pl-8 pr-3 rounded-xl border border-slate-300 text-xs sm:text-sm"
+                />
+              </div>
+              <select
+                value={candidateKelas}
+                onChange={(e) => setCandidateKelas(e.target.value)}
+                aria-label="Filter kelas"
+                className="w-full sm:w-36 min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium"
+              >
+                <option value="">Semua Kelas</option>
+                {candidateKelasList.map((k) => (
+                  <option key={k} value={k}>
+                    Kelas {k}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="px-4 sm:px-5 py-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+              <span className="tabular-nums">
+                {filteredCandidates.length} siswa tersedia ·{' '}
+                <strong className="text-teal-800">{selectedCandidateIds.size} dipilih</strong>
+              </span>
+              {filteredCandidates.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleSelectAllFiltered}
+                  className="font-semibold text-teal-700 hover:underline cursor-pointer"
+                >
+                  {filteredCandidates
+                    .slice(0, 100)
+                    .every((c) => selectedCandidateIds.has(c.id))
+                    ? 'Batal Pilih Semua'
+                    : filteredCandidates.length > 100
+                      ? 'Pilih 100 Teratas'
+                      : 'Pilih Semua'}
+                </button>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 min-h-[200px]">
+              {loadingCandidates ? (
+                <div className="p-8 flex items-center justify-center gap-2 text-xs sm:text-sm text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin text-teal-700" />
+                  <span>Memuat daftar siswa...</span>
+                </div>
+              ) : filteredCandidates.length === 0 ? (
+                <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
+                  {candidates.length === 0
+                    ? 'Semua siswa aktif sudah terdaftar di ekstrakurikuler ini.'
+                    : 'Tidak ada siswa yang cocok dengan filter pencarian.'}
+                </div>
+              ) : (
+                filteredCandidates.map((c) => {
+                  const checked = selectedCandidateIds.has(c.id);
+                  return (
+                    <label
+                      key={c.id}
+                      className={`px-4 sm:px-5 py-2.5 flex items-center gap-3 cursor-pointer transition-colors ${
+                        checked ? 'bg-teal-50/70' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleCandidate(c.id)}
+                        className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                          {c.nama}
+                        </div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          Kelas {c.kelas}
+                          {c.nisn ? ` · NISN ${c.nisn}` : ''}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-white flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={addingMembers}
+                onClick={() => setShowAddModal(false)}
+                className="min-h-[40px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={addingMembers || selectedCandidateIds.size === 0}
+                onClick={() => void handleConfirmAddMembers()}
+                className="min-h-[40px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {addingMembers ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Menambahkan...</span>
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="w-4 h-4" />
+                    <span>
+                      Tambahkan
+                      {selectedCandidateIds.size > 0 ? ` (${selectedCandidateIds.size})` : ''}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(memberToRemove)}
+        tone="danger"
+        title="Keluarkan Anggota Ekskul?"
+        message={
+          memberToRemove
+            ? `Keluarkan ${memberToRemove.nama} (Kelas ${memberToRemove.kelas}) dari ekstrakurikuler ${data.ekskul_nama}?${
+                (drafts[memberToRemove.siswa_id]?.predikat || memberToRemove.predikat || drafts[memberToRemove.siswa_id]?.keterangan || memberToRemove.keterangan)
+                  ? ' Predikat dan keterangan siswa pada ekskul ini juga akan dihapus.'
+                  : ''
+              }`
+            : ''
+        }
+        confirmLabel="Ya, Keluarkan"
+        cancelLabel="Batal"
+        onConfirm={() => void handleConfirmRemoveMember()}
+        onCancel={() => setMemberToRemove(null)}
+      />
     </div>
   );
 }

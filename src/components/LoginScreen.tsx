@@ -1,4 +1,4 @@
-import {BookOpenCheck, Delete, Lock, Search, Shield, UserCheck, X} from 'lucide-react';
+import {Delete, Lock, Search, Shield, UserCheck, X} from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
 import {ApiError, apiFetch} from '../lib/api';
 import type {LoginCandidate, PengaturanData, SessionUser} from '../types';
@@ -284,14 +284,12 @@ export function LoginScreen({pengaturan, onSuccess}: Props) {
       <header className="w-full border-b border-slate-200 bg-white">
         <div className="max-w-5xl mx-auto px-3.5 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            {pengaturan?.logo_url ? (
+            {pengaturan?.logo_url && (
               <img
                 src={pengaturan.logo_url}
                 alt={appName}
                 className="w-7 h-7 rounded-md object-contain shrink-0"
               />
-            ) : (
-              <BookOpenCheck className="w-5 h-5 text-teal-700 shrink-0" />
             )}
             <div className="min-w-0 leading-tight">
               <div className="font-display font-bold text-sm sm:text-base text-slate-900 truncate">

@@ -90,6 +90,12 @@ export function DashboardView({
     pengaturan.deadline_remidi,
     pengaturan.input_remidi_dibuka ?? true
   );
+  const remidiDeadlineBadgeClass =
+    remidiDeadlineStatus.tone === 'rose'
+      ? 'border-rose-200 bg-rose-50 text-rose-700'
+      : remidiDeadlineStatus.tone === 'amber'
+        ? 'border-amber-200 bg-amber-50 text-amber-800'
+        : 'border-emerald-200 bg-emerald-50 text-emerald-700';
   const showCpTp = user.role === 'admin' || cpTpAktif;
   const canOpenAdminArea =
     user.role === 'admin' ||
@@ -398,6 +404,11 @@ export function DashboardView({
                         ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                         : 'border-slate-200 bg-slate-50 text-slate-600';
 
+                const showRtRphBadge =
+                  pengaturan.input_dibuka && Boolean(dl.short_badge || dl.detail_text);
+                const showRemidiBadge =
+                  m.remidi_count > 0 && remidiDeadlineStatus.has_deadline;
+
                 return (
                   <div key={m.mapel_id} className="p-3.5 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -408,15 +419,26 @@ export function DashboardView({
                         KKM {m.kkm}
                       </span>
                     </div>
-                    {(dl.short_badge || dl.detail_text) && (
-                      <div>
-                        <span
-                          title={dl.detail_text}
-                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${dlClass}`}
-                        >
-                          <CalendarClock className="w-2.5 h-2.5 shrink-0" />
-                          <span>{dl.detail_text || dl.short_badge}</span>
-                        </span>
+                    {(showRtRphBadge || showRemidiBadge) && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {showRtRphBadge && (
+                          <span
+                            title={dl.detail_text}
+                            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${dlClass}`}
+                          >
+                            <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                            <span>{dl.detail_text || dl.short_badge}</span>
+                          </span>
+                        )}
+                        {showRemidiBadge && (
+                          <span
+                            title={remidiDeadlineStatus.detail_text}
+                            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${remidiDeadlineBadgeClass}`}
+                          >
+                            <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                            <span>{remidiDeadlineStatus.detail_text || remidiDeadlineStatus.short_badge}</span>
+                          </span>
+                        )}
                       </div>
                     )}
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600">
@@ -491,18 +513,36 @@ export function DashboardView({
                             ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                             : 'border-slate-200 bg-slate-50 text-slate-600';
 
+                    const showRtRphBadge =
+                      pengaturan.input_dibuka && Boolean(dl.short_badge || dl.detail_text);
+                    const showRemidiBadge =
+                      m.remidi_count > 0 && remidiDeadlineStatus.has_deadline;
+
                     return (
                       <tr key={m.mapel_id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-4">
                           <div className="font-semibold text-slate-900">{m.mapel_nama}</div>
-                          {(dl.short_badge || dl.detail_text) && (
-                            <span
-                              title={dl.detail_text}
-                              className={`mt-1 inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${dlClass}`}
-                            >
-                              <CalendarClock className="w-2.5 h-2.5 shrink-0" />
-                              <span>{dl.detail_text || dl.short_badge}</span>
-                            </span>
+                          {(showRtRphBadge || showRemidiBadge) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {showRtRphBadge && (
+                                <span
+                                  title={dl.detail_text}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${dlClass}`}
+                                >
+                                  <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                                  <span>{dl.detail_text || dl.short_badge}</span>
+                                </span>
+                              )}
+                              {showRemidiBadge && (
+                                <span
+                                  title={remidiDeadlineStatus.detail_text}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${remidiDeadlineBadgeClass}`}
+                                >
+                                  <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                                  <span>{remidiDeadlineStatus.detail_text || remidiDeadlineStatus.short_badge}</span>
+                                </span>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="py-2.5 px-4 text-center font-mono text-xs text-slate-600 tabular-nums">
