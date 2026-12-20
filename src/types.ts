@@ -140,6 +140,8 @@ export interface PengaturanData {
   cp_tp_migration_required?: boolean;
   menu_rapor_aktif?: boolean;
   template_massal_aktif?: boolean;
+  tampilkan_katrol_guru?: boolean;
+  tampilkan_katrol_guru_migration_required?: boolean;
   nama_sekolah: string;
   judul_sumatif: string;
   nama_app: string;
@@ -689,4 +691,47 @@ export interface CapaianMapelResponse {
   migration_required: boolean;
 }
 
+export interface KatrolNilaiItem {
+  kelas: string;
+  mapel_id: string;
+  poin_tambah: number;
+  batas_atas: number;
+  updated_at?: string;
+}
 
+export interface KatrolOverviewRow {
+  mapel_id: string;
+  mapel_nama: string;
+  kkm: number;
+  hanya_sas: boolean;
+  poin_tambah: number;
+  batas_atas: number;
+  total_siswa: number;
+  total_tuntas: number;
+  total_remidi: number;
+  rata_asli: number | null;
+  rata_baru: number | null;
+  min_asli: number | null;
+  max_asli: number | null;
+  min_baru: number | null;
+  max_baru: number | null;
+  mentok_count: number;
+  terdampak_count: number;
+  pasca_remidi_scores: number[];
+  updated_at?: string | null;
+}
+
+export interface KatrolSummaryByKelas {
+  kelas: string;
+  active_count: number;
+}
+
+export interface KatrolAdminResponse {
+  kelas_list: string[];
+  kelas: string;
+  excluded_konversi_mapel_id: string | null;
+  excluded_konversi_mapel_nama: string | null;
+  migration_required: boolean;
+  summary_by_kelas: KatrolSummaryByKelas[];
+  rows: KatrolOverviewRow[];
+}

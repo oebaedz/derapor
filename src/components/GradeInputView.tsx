@@ -812,9 +812,34 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                   ? computeClientNilaiAkhir(dSas.value, dRt.value, dRph.value, mapel.hanya_sas)
                   : row.nilai_akhir_murni;
               const previewRemidi = dRemidi.valid ? dRemidi.value : row.nilai_remidi;
-              const previewFinal = mapel
+              const showKatrolInInput = Boolean(pengaturan?.tampilkan_katrol_guru);
+              const hasDraftChange =
+                !dSas.valid ||
+                !dRt.valid ||
+                !dRph.valid ||
+                !dRemidi.valid ||
+                dSas.value !== row.sas ||
+                dRt.value !== row.rt ||
+                dRph.value !== row.rph ||
+                dRemidi.value !== row.nilai_remidi;
+              const previewPascaRemidi = mapel
                 ? computeClientEffectiveNilaiAkhir(previewMurni, previewRemidi, mapel.kkm)
-                : row.nilai_akhir;
+                : row.nilai_akhir_murni;
+              const previewFinal =
+                showKatrolInInput && !hasDraftChange && row.nilai_akhir !== null
+                  ? row.nilai_akhir
+                  : previewPascaRemidi;
+              const hasKatrolDiff = Boolean(
+                showKatrolInInput &&
+                  !hasDraftChange &&
+                  previewPascaRemidi !== null &&
+                  previewFinal !== null &&
+                  previewFinal !== previewPascaRemidi
+              );
+              const katrolBaseLabel =
+                previewMurni !== null && previewPascaRemidi !== previewMurni
+                  ? `Pasca remidi ${previewPascaRemidi}`
+                  : `Murni ${previewPascaRemidi}`;
               const previewStatus = mapel
                 ? getNilaiAkhirStatus(previewFinal, mapel.kkm)
                 : 'empty';
@@ -860,11 +885,21 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
                         <span>{examCode}: {row.sas !== null ? row.sas : '—'}</span>
-                        {previewMurni !== null && previewFinal !== previewMurni && (
+                        {hasKatrolDiff ? (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span>Murni: {previewMurni}</span>
+                            <span title="Sudah termasuk penyesuaian akhir oleh Admin">
+                              {katrolBaseLabel}
+                            </span>
                           </>
+                        ) : (
+                          previewMurni !== null &&
+                          previewFinal !== previewMurni && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Murni: {previewMurni}</span>
+                            </>
+                          )
                         )}
                         {isRowStillRemidi && mapel && previewFinal !== null ? (
                           <>
@@ -891,7 +926,9 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                     </div>
 
                     <div className="text-right shrink-0">
-                      <div className="text-[10px] text-slate-500">Akhir</div>
+                      <div className="text-[10px] text-slate-500">
+                        {pengaturan?.tampilkan_katrol_guru ? 'Akhir (Rapor)' : 'Akhir'}
+                      </div>
                       <div
                         className={`font-mono text-base font-bold tabular-nums ${
                           isRowNearKkm
@@ -1103,7 +1140,12 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       Mentok KKM {mapel?.kkm ?? ''}
                     </div>
                   </th>
-                  <th className="py-3 px-3 text-center w-28">Nilai Akhir</th>
+                  <th className="py-3 px-3 text-center w-28">
+                    <div>Nilai Akhir</div>
+                    {pengaturan?.tampilkan_katrol_guru && (
+                      <div className="text-[10px] font-normal text-slate-400">Sesuai rapor</div>
+                    )}
+                  </th>
                   <th className="py-3 px-4 w-36">Status</th>
                 </tr>
               </thead>
@@ -1119,9 +1161,34 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                       ? computeClientNilaiAkhir(dSas.value, dRt.value, dRph.value, mapel.hanya_sas)
                       : row.nilai_akhir_murni;
                   const previewRemidi = dRemidi.valid ? dRemidi.value : row.nilai_remidi;
-                  const previewFinal = mapel
+                  const showKatrolInInput = Boolean(pengaturan?.tampilkan_katrol_guru);
+                  const hasDraftChange =
+                    !dSas.valid ||
+                    !dRt.valid ||
+                    !dRph.valid ||
+                    !dRemidi.valid ||
+                    dSas.value !== row.sas ||
+                    dRt.value !== row.rt ||
+                    dRph.value !== row.rph ||
+                    dRemidi.value !== row.nilai_remidi;
+                  const previewPascaRemidi = mapel
                     ? computeClientEffectiveNilaiAkhir(previewMurni, previewRemidi, mapel.kkm)
-                    : row.nilai_akhir;
+                    : row.nilai_akhir_murni;
+                  const previewFinal =
+                    showKatrolInInput && !hasDraftChange && row.nilai_akhir !== null
+                      ? row.nilai_akhir
+                      : previewPascaRemidi;
+                  const hasKatrolDiff = Boolean(
+                    showKatrolInInput &&
+                      !hasDraftChange &&
+                      previewPascaRemidi !== null &&
+                      previewFinal !== null &&
+                      previewFinal !== previewPascaRemidi
+                  );
+                  const katrolBaseLabel =
+                    previewMurni !== null && previewPascaRemidi !== previewMurni
+                      ? `Pasca remidi ${previewPascaRemidi}`
+                      : `Murni ${previewPascaRemidi}`;
                   const previewStatus = mapel
                     ? getNilaiAkhirStatus(previewFinal, mapel.kkm)
                     : 'empty';
@@ -1298,10 +1365,24 @@ export function GradeInputView({kelas, mapelId, isAdmin = false, navKey, onBack,
                           >
                             {previewFinal !== null ? previewFinal : '—'}
                           </span>
-                          {previewMurni !== null && previewFinal !== previewMurni && (
-                            <span className="text-[10px] font-mono text-slate-400 tabular-nums">
-                              Murni {previewMurni}
+                          {hasKatrolDiff ? (
+                            <span
+                              title="Sudah termasuk penyesuaian akhir oleh Admin"
+                              className="text-[10px] font-mono text-slate-400 tabular-nums"
+                            >
+                              {katrolBaseLabel}
                             </span>
+                          ) : showKatrolInInput && hasDraftChange && previewFinal !== null ? (
+                            <span className="text-[10px] text-amber-600">
+                              Simpan untuk akhir
+                            </span>
+                          ) : (
+                            previewMurni !== null &&
+                            previewFinal !== previewMurni && (
+                              <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                Murni {previewMurni}
+                              </span>
+                            )
                           )}
                         </div>
                       </td>

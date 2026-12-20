@@ -37,6 +37,34 @@ export function computeEffectiveNilaiAkhir(
   return Math.min(kkm, Math.max(nilaiMurni, nilaiRemidi));
 }
 
+export interface KatrolRule {
+  poin_tambah: number;
+  batas_atas: number;
+}
+
+export function applyKatrolNilai(
+  nilaiPascaRemidi: number | null,
+  kkm: number,
+  katrol?: KatrolRule | null
+): number | null {
+  if (nilaiPascaRemidi === null || nilaiPascaRemidi === undefined) {
+    return null;
+  }
+  if (!katrol || katrol.poin_tambah <= 0) {
+    return nilaiPascaRemidi;
+  }
+  if (nilaiPascaRemidi < kkm) {
+    return nilaiPascaRemidi;
+  }
+  const rawCap =
+    Number.isFinite(katrol.batas_atas) && katrol.batas_atas > 0
+      ? Math.round(katrol.batas_atas)
+      : 100;
+  const cap = Math.min(100, Math.max(kkm, rawCap));
+  const boosted = Math.round(nilaiPascaRemidi + katrol.poin_tambah);
+  return Math.max(nilaiPascaRemidi, Math.min(cap, boosted));
+}
+
 export function computeNilaiBundle(params: {
   sas: number | null;
   rt: number | null;
@@ -44,15 +72,17 @@ export function computeNilaiBundle(params: {
   nilaiRemidi: number | null | undefined;
   hanyaSas: boolean;
   kkm: number;
+  katrol?: KatrolRule | null;
 }) {
-  const {sas, rt, rph, hanyaSas, kkm} = params;
+  const {sas, rt, rph, hanyaSas, kkm, katrol} = params;
   const nilaiRemidi =
     params.nilaiRemidi !== null && params.nilaiRemidi !== undefined ? params.nilaiRemidi : null;
   const nilaiAkhirMurni = computeNilaiAkhir(sas, rt, rph, hanyaSas);
-  const nilaiAkhir = computeEffectiveNilaiAkhir(nilaiAkhirMurni, nilaiRemidi, kkm);
+  const nilaiPascaRemidi = computeEffectiveNilaiAkhir(nilaiAkhirMurni, nilaiRemidi, kkm);
+  const nilaiAkhir = applyKatrolNilai(nilaiPascaRemidi, kkm, katrol);
   const perluRemidi = nilaiAkhirMurni !== null && nilaiAkhirMurni < kkm;
-  const remidi = isRemidi(nilaiAkhir, kkm);
-  const tuntasRemidi = perluRemidi && !remidi && nilaiAkhir !== null;
+  const remidi = isRemidi(nilaiPascaRemidi, kkm);
+  const tuntasRemidi = perluRemidi && !remidi && nilaiPascaRemidi !== null;
   return {
     nilai_akhir_murni: nilaiAkhirMurni,
     nilai_remidi: nilaiRemidi,

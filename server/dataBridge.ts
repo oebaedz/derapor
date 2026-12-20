@@ -158,6 +158,9 @@ function normalizePengaturanRow(
   const hasAksesPeranColumn = Boolean(
     row && Object.prototype.hasOwnProperty.call(row, 'akses_peran')
   );
+  const hasTampilkanKatrolColumn = Boolean(
+    row && Object.prototype.hasOwnProperty.call(row, 'tampilkan_katrol_guru')
+  );
   return {
     id: 1,
     input_dibuka: row?.input_dibuka ?? true,
@@ -169,6 +172,8 @@ function normalizePengaturanRow(
     cp_tp_migration_required: Boolean(row && !hasCpTpColumn),
     menu_rapor_aktif: row?.menu_rapor_aktif ?? false,
     template_massal_aktif: row?.template_massal_aktif ?? false,
+    tampilkan_katrol_guru: row?.tampilkan_katrol_guru ?? false,
+    tampilkan_katrol_guru_migration_required: Boolean(row && !hasTampilkanKatrolColumn),
     nama_sekolah: row?.nama_sekolah || 'SMP Darul Lughah Wal Karomah',
     judul_sumatif: row?.judul_sumatif || 'Asesmen Sumatif Akhir Semester',
     nama_app: row?.nama_app || 'Nilai Sumatif',
@@ -242,6 +247,11 @@ export async function dbUpdatePengaturan(updates: Partial<PengaturanData>): Prom
       if (error.message.toLowerCase().includes('input_remidi_dibuka')) {
         throw new Error(
           'Kolom input_remidi_dibuka belum ada di database. Silakan jalankan supabase/migrations/20261218_saklar_remidi.sql di Supabase SQL Editor.'
+        );
+      }
+      if (error.message.toLowerCase().includes('tampilkan_katrol_guru')) {
+        throw new Error(
+          'Kolom tampilkan_katrol_guru belum ada di database. Silakan jalankan supabase/migrations/20261220_saklar_tampilkan_katrol_guru.sql di Supabase SQL Editor.'
         );
       }
       if (error.message.toLowerCase().includes('deadline_remidi')) {
@@ -3528,6 +3538,124 @@ export async function dbRemoveEkskulMember(
   }
 }
 
+const KATROL_MIGRATION_HINT =
+  'Tabel smf_katrol_nilai belum tersedia. Jalankan migrasi supabase/migrations/20261220_katrol_nilai.sql di Supabase SQL Editor.';
 
+export interface DbKatrolNilaiRow {
+  id: string;
+  kelas: string;
+  mapel_id: string;
+  poin_tambah: number;
+  batas_atas: number;
+  diubah_oleh?: string | null;
+  updated_at?: string;
+}
 
+export function buildKatrolMap(
+  rows: DbKatrolNilaiRow[],
+  excludedMapelId?: string | null
+): Map<string, {poin_tambah: number; batas_atas: number}> {
+  const map = new Map<string, {poin_tambah: number; batas_atas: number}>();
+  for (const r of rows) {
+    if (excludedMapelId && r.mapel_id === excludedMapelId) continue;
+    const poin = Number(r.poin_tambah) || 0;
+    if (poin <= 0) continue;
+    const batas = Number(r.batas_atas) > 0 ? Number(r.batas_atas) : 100;
+    map.set(`${r.kelas}|${r.mapel_id}`, {poin_tambah: poin, batas_atas: batas});
+  }
+  return map;
+}
 
+export async function dbListKatrolNilai(kelas?: string): Promise<{
+  rows: DbKatrolNilaiRow[];
+  migration_required: boolean;
+}> {
+  const supabase = requireSupabase();
+  let query = supabase
+    .from(SB_TABLES.katrol_nilai)
+    .select('id, kelas, mapel_id, poin_tambah, batas_atas, diubah_oleh, updated_at')
+    .order('kelas', {ascending: true});
+  if (kelas) {
+    query = query.eq('kelas', kelas);
+  }
+  const {data, error} = await query;
+  if (error) {
+    if (isMissingRelationError(error.message) || isMissingColumnError(error.message)) {
+      return {rows: [], migration_required: true};
+    }
+    throw new Error(error.message);
+  }
+  return {
+    rows: ((data || []) as DbKatrolNilaiRow[]).map((r) => ({
+      ...r,
+      poin_tambah: Number(r.poin_tambah) || 0,
+      batas_atas: Number(r.batas_atas) > 0 ? Number(r.batas_atas) : 100,
+    })),
+    migration_required: false,
+  };
+}
+
+export async function dbUpsertKatrolNilaiRows(
+  rows: Array<{
+    kelas: string;
+    mapel_id: string;
+    poin_tambah: number;
+    batas_atas: number;
+    diubah_oleh: string;
+  }>
+): Promise<void> {
+  if (rows.length === 0) return;
+  const supabase = requireSupabase();
+  const nowIso = new Date().toISOString();
+  const payload = rows.map((r) => ({
+    kelas: r.kelas,
+    mapel_id: r.mapel_id,
+    poin_tambah: r.poin_tambah,
+    batas_atas: r.batas_atas,
+    diubah_oleh: r.diubah_oleh,
+    updated_at: nowIso,
+  }));
+  const {error} = await supabase
+    .from(SB_TABLES.katrol_nilai)
+    .upsert(payload, {onConflict: 'kelas,mapel_id'});
+  if (error) {
+    if (isMissingRelationError(error.message) || isMissingColumnError(error.message)) {
+      throw new Error(KATROL_MIGRATION_HINT);
+    }
+    throw new Error(error.message);
+  }
+}
+
+export async function dbDeleteKatrolNilai(kelas: string, mapelId: string): Promise<void> {
+  const supabase = requireSupabase();
+  const {error} = await supabase
+    .from(SB_TABLES.katrol_nilai)
+    .delete()
+    .eq('kelas', kelas)
+    .eq('mapel_id', mapelId);
+  if (error) {
+    if (isMissingRelationError(error.message) || isMissingColumnError(error.message)) {
+      throw new Error(KATROL_MIGRATION_HINT);
+    }
+    throw new Error(error.message);
+  }
+}
+
+export async function dbDeleteKatrolNilaiByMapelAcrossClasses(
+  mapelId: string,
+  kelasList: string[]
+): Promise<void> {
+  if (kelasList.length === 0) return;
+  const supabase = requireSupabase();
+  const {error} = await supabase
+    .from(SB_TABLES.katrol_nilai)
+    .delete()
+    .eq('mapel_id', mapelId)
+    .in('kelas', kelasList);
+  if (error) {
+    if (isMissingRelationError(error.message) || isMissingColumnError(error.message)) {
+      throw new Error(KATROL_MIGRATION_HINT);
+    }
+    throw new Error(error.message);
+  }
+}

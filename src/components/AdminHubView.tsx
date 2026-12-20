@@ -79,6 +79,7 @@ import type {
 } from '../types';
 import {AdminEkskulPanel} from './AdminEkskulPanel';
 import {AdminImportPanel} from './AdminImportPanel';
+import {AdminKatrolPanel} from './AdminKatrolPanel';
 import {AdminProgramPanel} from './AdminProgramPanel';
 import {AdminWahaPanel} from './AdminWahaPanel';
 import {useToast} from './ToastProvider';
@@ -98,6 +99,7 @@ interface Props {
 type AdminSubTab =
   | 'siswa'
   | 'kelas_mapel'
+  | 'katrol'
   | 'program'
   | 'ekskul'
   | 'akun'
@@ -110,6 +112,7 @@ type AdminSubTab =
 const VALID_ADMIN_TABS: AdminSubTab[] = [
   'siswa',
   'kelas_mapel',
+  'katrol',
   'program',
   'ekskul',
   'akun',
@@ -145,7 +148,7 @@ interface AdminUiState {
 type AdminGroupTab = 'akademik' | 'program' | 'guru' | 'pengaturan';
 
 function getAdminGroupForTab(subTab: AdminSubTab): AdminGroupTab {
-  if (subTab === 'siswa' || subTab === 'kelas_mapel') return 'akademik';
+  if (subTab === 'siswa' || subTab === 'kelas_mapel' || subTab === 'katrol') return 'akademik';
   if (subTab === 'program' || subTab === 'ekskul') return 'program';
   if (subTab === 'akun' || subTab === 'pemetaan') return 'guru';
   return 'pengaturan';
@@ -187,6 +190,7 @@ export function AdminHubView({
   onPengaturanChanged,
 }: Props) {
   const toast = useToast();
+  const isStrictAdmin = !readOnly && user?.role === 'admin';
   const isFullAdmin = !readOnly;
   const isBroadViewer = isFullAdmin || user?.role === 'panitia';
   const canEditIdentitas = isFullAdmin || hasPermission(user, pengaturan, 'rapor.edit_identitas');
@@ -218,9 +222,11 @@ export function AdminHubView({
     ? readNavViewState(navKey, ADMIN_VIEW_KEY, defaultUiState)
     : readViewState(ADMIN_VIEW_KEY, defaultUiState);
 
-  const [tab, setTab] = useState<AdminSubTab>(() =>
-    isValidAdminSubTab(initialTab) ? initialTab : resolvedAdminUi.tab
-  );
+  const [tab, setTab] = useState<AdminSubTab>(() => {
+    const candidate = isValidAdminSubTab(initialTab) ? initialTab : resolvedAdminUi.tab;
+    if (candidate === 'katrol' && !isStrictAdmin) return defaultTab;
+    return candidate;
+  });
   const [siswaMode, setSiswaMode] = useState<'manual' | 'impor_nilai' | 'impor_identitas'>(
     resolvedAdminUi.siswaMode
   );
@@ -443,7 +449,8 @@ export function AdminHubView({
         logSearch: '',
         logLimit: 150,
       });
-      setTab(isValidAdminSubTab(initialTab) ? initialTab : snap.tab);
+      const candidate = isValidAdminSubTab(initialTab) ? initialTab : snap.tab;
+      setTab(candidate === 'katrol' && !isStrictAdmin ? defaultTab : candidate);
       setSiswaMode(snap.siswaMode);
       setKelasMapelMode(snap.kelasMapelMode);
       setAkunMode(snap.akunMode);
@@ -461,9 +468,9 @@ export function AdminHubView({
       return;
     }
     if (isValidAdminSubTab(initialTab)) {
-      setTab(initialTab);
+      setTab(initialTab === 'katrol' && !isStrictAdmin ? defaultTab : initialTab);
     }
-  }, [isPopRestore, navKey, initialTab, defaultTab, isBroadViewer, canManageDeadlines]);
+  }, [isPopRestore, navKey, initialTab, defaultTab, isBroadViewer, canManageDeadlines, isStrictAdmin]);
 
   useEffect(() => {
     writeViewState<AdminUiState>(
@@ -1793,6 +1800,7 @@ export function AdminHubView({
                   },
                 ]
               : []),
+            ...(isStrictAdmin ? [{id: 'katrol' as const, label: 'Katrol Nilai'}] : []),
           ],
           program: isBroadViewer
             ? [
@@ -2199,6 +2207,14 @@ export function AdminHubView({
           activeMapelList={activeMapelList}
           allSiswa={siswaList}
           profiles={profiles}
+          onPengaturanChanged={onPengaturanChanged}
+          onDataChanged={() => void loadAll()}
+        />
+      )}
+
+      {isStrictAdmin && tab === 'katrol' && (
+        <AdminKatrolPanel
+          pengaturan={pengaturan}
           onPengaturanChanged={onPengaturanChanged}
           onDataChanged={() => void loadAll()}
         />

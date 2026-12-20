@@ -16,6 +16,8 @@ import type {
   KanvasAssignmentCard,
   KanvasSheetResponse,
   KanvasSheetStudentRow,
+  KatrolAdminResponse,
+  KatrolOverviewRow,
   LegerCell,
   LegerStudentRow,
   MapelItem,
@@ -50,6 +52,7 @@ import {
   normalizeDeadlineInput,
 } from '../src/lib/deadline.js';
 import {
+  applyKatrolNilai,
   computeEffectiveNilaiAkhir,
   computeNilaiAkhir,
   computeNilaiBundle,
@@ -60,6 +63,7 @@ import {
 } from './calculations.js';
 import {hashPin, signSessionToken, verifyPin, verifySessionToken} from './crypto.js';
 import {
+  buildKatrolMap,
   dbAppendActivityLog,
   dbBatchInsertSiswa,
   dbBatchSaveEkskulScores,
@@ -79,6 +83,8 @@ import {
   dbCreateProfile,
   dbCreateTujuanPembelajaran,
   dbDeleteGuruMapel,
+  dbDeleteKatrolNilai,
+  dbDeleteKatrolNilaiByMapelAcrossClasses,
   dbDeleteMentorKanvas,
   dbDeleteOrArchiveEkskul,
   dbDeleteOrArchiveKelas,
@@ -106,6 +112,7 @@ import {
   dbListCapaianSummary,
   dbListEkskul,
   dbListGuruMapel,
+  dbListKatrolNilai,
   dbListKelas,
   dbListMapel,
   dbListMapelWithMeta,
@@ -144,6 +151,7 @@ import {
   dbUpdateTujuanPembelajaran,
   dbUpsertEkskul,
   dbUpsertGuruMapel,
+  dbUpsertKatrolNilaiRows,
   dbUpsertKelas,
   dbUpsertMapel,
   dbUpsertNilai,
@@ -1472,7 +1480,20 @@ export function createApiApp(): express.Express {
     const canEditRemidi = remidiAccess.canEdit;
 
     const siswaIds = siswaList.map((s) => s.id);
-    const nilaiBundle = await dbListNilaiWithMeta({mapelId, siswaIds});
+    const showKatrolInInput = Boolean(pengaturan.tampilkan_katrol_guru);
+    const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+    const [nilaiBundle, katrolRes, activeMapels] = await Promise.all([
+      dbListNilaiWithMeta({mapelId, siswaIds}),
+      showKatrolInInput ? dbListKatrolNilai(kelas) : Promise.resolve({rows: [], migration_required: false}),
+      showKatrolInInput && konversiConfig.aktif ? dbListMapel(true) : Promise.resolve([]),
+    ]);
+    const excludedKonversiMapelId =
+      showKatrolInInput && konversiConfig.aktif
+        ? findKonversiSourceMapel(activeMapels, konversiConfig)?.id || null
+        : null;
+    const katrolRule = showKatrolInInput
+      ? buildKatrolMap(katrolRes.rows, excludedKonversiMapelId).get(`${kelas}|${mapel.id}`) || null
+      : null;
     const nilaiList = nilaiBundle.rows;
     const nilaiMap = new Map(nilaiList.map((n) => [n.siswa_id, n]));
 
@@ -1489,6 +1510,7 @@ export function createApiApp(): express.Express {
         nilaiRemidi,
         hanyaSas: mapel.hanya_sas,
         kkm: mapel.kkm,
+        katrol: katrolRule,
       });
       return {
         siswa_id: s.id,
@@ -1677,6 +1699,23 @@ export function createApiApp(): express.Express {
       diubah_oleh: user.id,
     });
 
+    const showKatrolInInput = Boolean(pengaturan.tampilkan_katrol_guru);
+    const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+    const [katrolRes, activeMapels] = await Promise.all([
+      showKatrolInInput
+        ? dbListKatrolNilai(siswa.kelas)
+        : Promise.resolve({rows: [], migration_required: false}),
+      showKatrolInInput && konversiConfig.aktif ? dbListMapel(true) : Promise.resolve([]),
+    ]);
+    const excludedKonversiMapelId =
+      showKatrolInInput && konversiConfig.aktif
+        ? findKonversiSourceMapel(activeMapels, konversiConfig)?.id || null
+        : null;
+    const katrolRule = showKatrolInInput
+      ? buildKatrolMap(katrolRes.rows, excludedKonversiMapelId).get(`${siswa.kelas}|${mapel.id}`) ||
+        null
+      : null;
+
     const nextCalc = computeNilaiBundle({
       sas: nextSas,
       rt: nextRt,
@@ -1684,6 +1723,7 @@ export function createApiApp(): express.Express {
       nilaiRemidi: nextRemidi,
       hanyaSas: mapel.hanya_sas,
       kkm: mapel.kkm,
+      katrol: katrolRule,
     });
     const prevCalc = existing
       ? computeNilaiBundle({
@@ -1693,6 +1733,7 @@ export function createApiApp(): express.Express {
           nilaiRemidi: existing.nilai_remidi ?? null,
           hanyaSas: mapel.hanya_sas,
           kkm: mapel.kkm,
+          katrol: katrolRule,
         })
       : null;
 
@@ -1774,12 +1815,18 @@ export function createApiApp(): express.Express {
     const rawRequestedKelas = String(req.query.kelas || '').trim();
     const isAllRequested = !rawRequestedKelas || rawRequestedKelas === 'ALL';
 
-    const [userMappings, pengaturan, allKelas, activeMapel] = await Promise.all([
+    const [userMappings, pengaturan, allKelas, activeMapel, katrolRes] = await Promise.all([
       user.role === 'admin' ? Promise.resolve([]) : dbListGuruMapel(user.id),
       dbGetPengaturan(),
       dbListKelas(true),
       dbListMapel(true),
+      dbListKatrolNilai(),
     ]);
+    const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+    const excludedKonversiMapelId = konversiConfig.aktif
+      ? findKonversiSourceMapel(activeMapel, konversiConfig)?.id || null
+      : null;
+    const katrolMap = buildKatrolMap(katrolRes.rows, excludedKonversiMapelId);
 
     const hasMonitoringAll =
       user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
@@ -1919,6 +1966,7 @@ export function createApiApp(): express.Express {
             nilaiRemidi: raw?.nilai_remidi ?? null,
             hanyaSas: m.hanya_sas,
             kkm: m.kkm,
+            katrol: katrolMap.get(`${s.kelas}|${m.id}`) || null,
           });
           if (calc.input_lengkap) terisiMapel++;
           const canEditRt = canEditCellRtRph(s.kelas, m);
@@ -2056,6 +2104,7 @@ export function createApiApp(): express.Express {
           nilaiRemidi: raw?.nilai_remidi ?? null,
           hanyaSas: m.hanya_sas,
           kkm: m.kkm,
+          katrol: katrolMap.get(`${s.kelas}|${m.id}`) || null,
         });
         if (calc.input_lengkap) terisiMapel++;
         byMapel[m.id] = {
@@ -2109,13 +2158,20 @@ export function createApiApp(): express.Express {
     const filterMapelId = String(req.query.mapelId || '').trim();
     const includeTuntas = String(req.query.include_tuntas || '').trim() === 'true';
 
-    const [pengaturan, userMappings, allMappings, profiles, mapelRows] = await Promise.all([
-      dbGetPengaturan(),
-      user.role === 'admin' ? Promise.resolve([]) : dbListGuruMapel(user.id),
-      dbListGuruMapel(),
-      dbListProfiles(true),
-      dbListMapel(true),
-    ]);
+    const [pengaturan, userMappings, allMappings, profiles, mapelRows, katrolRes] =
+      await Promise.all([
+        dbGetPengaturan(),
+        user.role === 'admin' ? Promise.resolve([]) : dbListGuruMapel(user.id),
+        dbListGuruMapel(),
+        dbListProfiles(true),
+        dbListMapel(true),
+        dbListKatrolNilai(filterKelas || undefined),
+      ]);
+    const remidiKonversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+    const remidiExcludedMapelId = remidiKonversiConfig.aktif
+      ? findKonversiSourceMapel(mapelRows, remidiKonversiConfig)?.id || null
+      : null;
+    const remidiKatrolMap = buildKatrolMap(katrolRes.rows, remidiExcludedMapelId);
     const hasMonitoringAll =
       user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
 
@@ -2185,6 +2241,7 @@ export function createApiApp(): express.Express {
           nilaiRemidi: raw?.nilai_remidi ?? null,
           hanyaSas: m.hanya_sas,
           kkm: m.kkm,
+          katrol: remidiKatrolMap.get(`${s.kelas}|${m.id}`) || null,
         });
         const shouldInclude = includeTuntas
           ? calc.nilai_akhir !== null &&
@@ -2423,6 +2480,9 @@ export function createApiApp(): express.Express {
     }
     if (typeof req.body?.template_massal_aktif === 'boolean') {
       updates.template_massal_aktif = req.body.template_massal_aktif;
+    }
+    if (typeof req.body?.tampilkan_katrol_guru === 'boolean') {
+      updates.tampilkan_katrol_guru = req.body.tampilkan_katrol_guru;
     }
     if (typeof req.body?.nama_sekolah === 'string' && req.body.nama_sekolah.trim()) {
       updates.nama_sekolah = req.body.nama_sekolah.trim().slice(0, 120);
@@ -6841,12 +6901,14 @@ export function createApiApp(): express.Express {
       ? findKonversiSourceMapel(activeMapels, konversiConfig)
       : null;
 
-    const [nilaiRows, capaianRes] = await Promise.all([
+    const [nilaiRows, capaianRes, katrolRes] = await Promise.all([
       studentIds.length > 0 ? dbListNilai({siswaIds: studentIds}) : Promise.resolve([]),
       studentIds.length > 0
         ? dbListRaporCapaianMapel({siswaIds: studentIds})
         : Promise.resolve({rows: [], migration_required: false}),
+      dbListKatrolNilai(targetKelas),
     ]);
+    const katrolMap = buildKatrolMap(katrolRes.rows, konversiMapel?.id || null);
 
     const mapelById = new Map(activeMapels.map((m) => [m.id, m]));
     const formattedNilai = nilaiRows
@@ -6860,6 +6922,7 @@ export function createApiApp(): express.Express {
           nilaiRemidi: n.nilai_remidi ?? null,
           hanyaSas: m.hanya_sas,
           kkm: m.kkm,
+          katrol: katrolMap.get(`${targetKelas}|${m.id}`) || null,
         });
         return {
           siswa_id: n.siswa_id,
@@ -7290,22 +7353,31 @@ export function createApiApp(): express.Express {
     }
 
     const siswaIds = studentBundle.rows.map((s) => s.id);
-    const [nilaiList, capaianRes] = await Promise.all([
+    const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+    const [nilaiList, capaianRes, katrolRes, activeMapels] = await Promise.all([
       siswaIds.length > 0 ? dbListNilai({mapelId, siswaIds}) : Promise.resolve([]),
       dbListRaporCapaianMapel({siswaIds, mapelId}),
+      dbListKatrolNilai(kelas),
+      konversiConfig.aktif ? dbListMapel(true) : Promise.resolve([]),
     ]);
+    const excludedKonversiMapelId = konversiConfig.aktif
+      ? findKonversiSourceMapel(activeMapels, konversiConfig)?.id || null
+      : null;
+    const katrolRule =
+      buildKatrolMap(katrolRes.rows, excludedKonversiMapelId).get(`${kelas}|${mapel.id}`) || null;
 
     const nilaiBySiswa = new Map(nilaiList.map((n) => [n.siswa_id, n]));
     const students = studentBundle.rows.map((s) => {
       const n = nilaiBySiswa.get(s.id);
       const naMurni = computeNilaiAkhir(n?.sas ?? null, n?.rt ?? null, n?.rph ?? null, mapel.hanya_sas);
-      const na = computeEffectiveNilaiAkhir(naMurni, n?.nilai_remidi ?? null, mapel.kkm);
+      const naPascaRemidi = computeEffectiveNilaiAkhir(naMurni, n?.nilai_remidi ?? null, mapel.kkm);
+      const na = applyKatrolNilai(naPascaRemidi, mapel.kkm, katrolRule);
       return {
         siswa_id: s.id,
         nama: s.nama,
         nisn: s.nisn || '',
         nilai_akhir: na,
-        remidi: isRemidi(na, mapel.kkm),
+        remidi: isRemidi(naPascaRemidi, mapel.kkm),
       };
     });
 
@@ -7563,6 +7635,368 @@ export function createApiApp(): express.Express {
 
     res.json({saved: saved.length, rows: saved});
   });
+
+  // Admin-only Katrol / Up Nilai Kolektif per Kelas x Mapel
+  app.get('/api/admin/katrol-nilai', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const [pengaturan, activeKelas, activeMapels, katrolRes] = await Promise.all([
+      dbGetPengaturan(),
+      dbListKelas(true),
+      dbListMapel(true),
+      dbListKatrolNilai(),
+    ]);
+
+    const kelasNames = activeKelas.map((k) => k.nama);
+    const requestedKelas = String(req.query.kelas || '').trim();
+    const selectedKelas = kelasNames.includes(requestedKelas) ? requestedKelas : kelasNames[0] || '';
+
+    const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+    const konversiMapel = konversiConfig.aktif
+      ? findKonversiSourceMapel(activeMapels, konversiConfig)
+      : null;
+    const excludedId = konversiMapel?.id || null;
+
+    const eligibleMapels = activeMapels.filter((m) => m.id !== excludedId);
+    const eligibleMapelIdSet = new Set(eligibleMapels.map((m) => m.id));
+
+    const activeCountByKelas = new Map<string, number>();
+    for (const kName of kelasNames) activeCountByKelas.set(kName, 0);
+    const ruleByKey = new Map<string, {poin_tambah: number; batas_atas: number; updated_at?: string}>();
+    for (const r of katrolRes.rows) {
+      if (!eligibleMapelIdSet.has(r.mapel_id)) continue;
+      if (r.poin_tambah > 0) {
+        if (activeCountByKelas.has(r.kelas)) {
+          activeCountByKelas.set(r.kelas, (activeCountByKelas.get(r.kelas) || 0) + 1);
+        }
+        ruleByKey.set(`${r.kelas}|${r.mapel_id}`, {
+          poin_tambah: r.poin_tambah,
+          batas_atas: r.batas_atas > 0 ? r.batas_atas : 100,
+          updated_at: r.updated_at,
+        });
+      }
+    }
+
+    const siswaList = selectedKelas ? await dbListSiswa(selectedKelas, true) : [];
+    const siswaIds = siswaList.map((s) => s.id);
+    const nilaiRows = siswaIds.length > 0 ? await dbListNilai({siswaIds}) : [];
+    const scoresByMapel = new Map<string, Array<{sas: number | null; rt: number | null; rph: number | null; nilai_remidi: number | null}>>();
+    for (const n of nilaiRows) {
+      const list = scoresByMapel.get(n.mapel_id) || [];
+      list.push({
+        sas: n.sas ?? null,
+        rt: n.rt ?? null,
+        rph: n.rph ?? null,
+        nilai_remidi: n.nilai_remidi ?? null,
+      });
+      scoresByMapel.set(n.mapel_id, list);
+    }
+
+    const round1 = (val: number) => Math.round(val * 10) / 10;
+
+    const rows: KatrolOverviewRow[] = eligibleMapels.map((m) => {
+      const rawList = scoresByMapel.get(m.id) || [];
+      const pascaScores: number[] = [];
+      for (const item of rawList) {
+        const naMurni = computeNilaiAkhir(item.sas, item.rt, item.rph, m.hanya_sas);
+        const pasca = computeEffectiveNilaiAkhir(naMurni, item.nilai_remidi, m.kkm);
+        if (pasca !== null) pascaScores.push(pasca);
+      }
+
+      const rule = selectedKelas ? ruleByKey.get(`${selectedKelas}|${m.id}`) : undefined;
+      const poinTambah = rule?.poin_tambah ?? 0;
+      const batasAtas = rule?.batas_atas ?? 100;
+      const effectiveCap = Math.min(100, Math.max(m.kkm, batasAtas));
+
+      const boostedScores = pascaScores.map(
+        (v) => applyKatrolNilai(v, m.kkm, poinTambah > 0 ? {poin_tambah: poinTambah, batas_atas: batasAtas} : null) ?? v
+      );
+
+      let totalTuntas = 0;
+      let totalRemidi = 0;
+      let mentokCount = 0;
+      let terdampakCount = 0;
+      for (let i = 0; i < pascaScores.length; i++) {
+        const orig = pascaScores[i];
+        const next = boostedScores[i];
+        if (orig >= m.kkm) {
+          totalTuntas++;
+          if (poinTambah > 0 && orig < effectiveCap && Math.round(orig + poinTambah) > effectiveCap) {
+            mentokCount++;
+          }
+        } else {
+          totalRemidi++;
+        }
+        if (next !== orig) terdampakCount++;
+      }
+
+      const hasScores = pascaScores.length > 0;
+      const rataAsli = hasScores
+        ? round1(pascaScores.reduce((sum, v) => sum + v, 0) / pascaScores.length)
+        : null;
+      const rataBaru = hasScores
+        ? round1(boostedScores.reduce((sum, v) => sum + v, 0) / boostedScores.length)
+        : null;
+
+      return {
+        mapel_id: m.id,
+        mapel_nama: m.nama,
+        kkm: m.kkm,
+        hanya_sas: m.hanya_sas,
+        poin_tambah: poinTambah,
+        batas_atas: batasAtas,
+        total_siswa: siswaList.length,
+        total_tuntas: totalTuntas,
+        total_remidi: totalRemidi,
+        rata_asli: rataAsli,
+        rata_baru: rataBaru,
+        min_asli: hasScores ? Math.min(...pascaScores) : null,
+        max_asli: hasScores ? Math.max(...pascaScores) : null,
+        min_baru: hasScores ? Math.min(...boostedScores) : null,
+        max_baru: hasScores ? Math.max(...boostedScores) : null,
+        mentok_count: mentokCount,
+        terdampak_count: terdampakCount,
+        pasca_remidi_scores: pascaScores,
+        updated_at: rule?.updated_at ?? null,
+      };
+    });
+
+    const payload: KatrolAdminResponse = {
+      kelas_list: kelasNames,
+      kelas: selectedKelas,
+      excluded_konversi_mapel_id: excludedId,
+      excluded_konversi_mapel_nama: konversiMapel?.nama || null,
+      migration_required: katrolRes.migration_required,
+      summary_by_kelas: kelasNames.map((kName) => ({
+        kelas: kName,
+        active_count: activeCountByKelas.get(kName) || 0,
+      })),
+      rows,
+    };
+
+    res.json(payload);
+  });
+
+  app.put('/api/admin/katrol-nilai', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const kelas = String(req.body?.kelas || '').trim();
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : null;
+
+    if (!kelas || !rawItems) {
+      res.status(400).json({error: 'Parameter kelas dan items wajib diisi.'});
+      return;
+    }
+
+    const [pengaturan, activeKelas, activeMapels] = await Promise.all([
+      dbGetPengaturan(),
+      dbListKelas(true),
+      dbListMapel(true),
+    ]);
+
+    if (!activeKelas.some((k) => k.nama === kelas)) {
+      res.status(400).json({error: 'Kelas tidak ditemukan atau tidak aktif.'});
+      return;
+    }
+
+    const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+    const konversiMapel = konversiConfig.aktif
+      ? findKonversiSourceMapel(activeMapels, konversiConfig)
+      : null;
+    const mapelById = new Map(activeMapels.map((m) => [m.id, m]));
+
+    const toUpsert: Array<{
+      kelas: string;
+      mapel_id: string;
+      poin_tambah: number;
+      batas_atas: number;
+      diubah_oleh: string;
+    }> = [];
+    const toDeleteMapelIds: string[] = [];
+
+    for (const raw of rawItems) {
+      const mapelId = String(raw?.mapel_id || '').trim();
+      const mapel = mapelById.get(mapelId);
+      if (!mapel) {
+        res.status(400).json({error: 'Mata pelajaran tidak ditemukan atau tidak aktif.'});
+        return;
+      }
+      if (konversiMapel && mapel.id === konversiMapel.id) {
+        res.status(400).json({
+          error: `Mapel konversi Program Unggulan (${konversiMapel.nama}) tidak diizinkan untuk katrol nilai.`,
+        });
+        return;
+      }
+
+      const rawPoin = raw?.poin_tambah;
+      const poin =
+        rawPoin === '' || rawPoin === null || rawPoin === undefined ? 0 : Number(rawPoin);
+      if (!Number.isInteger(poin) || poin < 0 || poin > 100) {
+        res.status(400).json({
+          error: `Nilai "+ Poin" untuk ${mapel.nama} harus berupa bilangan bulat 0–100.`,
+        });
+        return;
+      }
+
+      const rawBatas = raw?.batas_atas;
+      const batas =
+        rawBatas === '' || rawBatas === null || rawBatas === undefined ? 100 : Number(rawBatas);
+      if (!Number.isInteger(batas) || batas < 1 || batas > 100) {
+        res.status(400).json({
+          error: `Nilai "Maks" untuk ${mapel.nama} harus berupa bilangan bulat 1–100.`,
+        });
+        return;
+      }
+      if (poin > 0 && batas < mapel.kkm) {
+        res.status(400).json({
+          error: `Nilai "Maks" untuk ${mapel.nama} tidak boleh di bawah KKM (${mapel.kkm}).`,
+        });
+        return;
+      }
+
+      if (poin === 0) {
+        toDeleteMapelIds.push(mapel.id);
+      } else {
+        toUpsert.push({
+          kelas,
+          mapel_id: mapel.id,
+          poin_tambah: poin,
+          batas_atas: batas,
+          diubah_oleh: user.id,
+        });
+      }
+    }
+
+    if (toUpsert.length > 0) {
+      await dbUpsertKatrolNilaiRows(toUpsert);
+    }
+    if (toDeleteMapelIds.length > 0) {
+      await Promise.all(toDeleteMapelIds.map((mId) => dbDeleteKatrolNilai(kelas, mId)));
+    }
+
+    void dbAppendActivityLog({
+      kategori: 'pengaturan',
+      aksi: 'simpan_katrol_nilai',
+      pelaku_id: user.id,
+      pelaku_nama: user.nama,
+      pelaku_role: user.role,
+      kelas,
+      ringkasan: `Memperbarui katrol nilai kelas ${kelas} (${toUpsert.length} mapel aktif, ${toDeleteMapelIds.length} dinonaktifkan)`,
+      detail: {
+        aktif: toUpsert.map((r) => ({
+          mapel_id: r.mapel_id,
+          mapel_nama: mapelById.get(r.mapel_id)?.nama || r.mapel_id,
+          poin_tambah: r.poin_tambah,
+          batas_atas: r.batas_atas,
+        })),
+        nonaktif_count: toDeleteMapelIds.length,
+      },
+    });
+
+    res.json({
+      kelas,
+      active_saved: toUpsert.length,
+      cleared_count: toDeleteMapelIds.length,
+    });
+  });
+
+  app.post(
+    '/api/admin/katrol-nilai/apply-all-classes',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthedRequest, res) => {
+      const user = req.user!;
+      const mapelId = String(req.body?.mapel_id || '').trim();
+      if (!mapelId) {
+        res.status(400).json({error: 'Parameter mapel_id wajib diisi.'});
+        return;
+      }
+
+      const [pengaturan, activeKelas, activeMapels] = await Promise.all([
+        dbGetPengaturan(),
+        dbListKelas(true),
+        dbListMapel(true),
+      ]);
+      const mapel = activeMapels.find((m) => m.id === mapelId);
+      if (!mapel) {
+        res.status(404).json({error: 'Mata pelajaran tidak ditemukan atau tidak aktif.'});
+        return;
+      }
+
+      const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+      const konversiMapel = konversiConfig.aktif
+        ? findKonversiSourceMapel(activeMapels, konversiConfig)
+        : null;
+      if (konversiMapel && mapel.id === konversiMapel.id) {
+        res.status(400).json({
+          error: `Mapel konversi Program Unggulan (${konversiMapel.nama}) tidak diizinkan untuk katrol nilai.`,
+        });
+        return;
+      }
+
+      const rawPoin = req.body?.poin_tambah;
+      const poin =
+        rawPoin === '' || rawPoin === null || rawPoin === undefined ? 0 : Number(rawPoin);
+      if (!Number.isInteger(poin) || poin < 0 || poin > 100) {
+        res.status(400).json({error: 'Nilai "+ Poin" harus berupa bilangan bulat 0–100.'});
+        return;
+      }
+
+      const rawBatas = req.body?.batas_atas;
+      const batas =
+        rawBatas === '' || rawBatas === null || rawBatas === undefined ? 100 : Number(rawBatas);
+      if (!Number.isInteger(batas) || batas < 1 || batas > 100) {
+        res.status(400).json({error: 'Nilai "Maks" harus berupa bilangan bulat 1–100.'});
+        return;
+      }
+      if (poin > 0 && batas < mapel.kkm) {
+        res.status(400).json({
+          error: `Nilai "Maks" tidak boleh di bawah KKM ${mapel.nama} (${mapel.kkm}).`,
+        });
+        return;
+      }
+
+      const kelasNames = activeKelas.map((k) => k.nama);
+      if (kelasNames.length === 0) {
+        res.status(400).json({error: 'Belum ada kelas aktif.'});
+        return;
+      }
+
+      if (poin === 0) {
+        await dbDeleteKatrolNilaiByMapelAcrossClasses(mapel.id, kelasNames);
+      } else {
+        await dbUpsertKatrolNilaiRows(
+          kelasNames.map((kName) => ({
+            kelas: kName,
+            mapel_id: mapel.id,
+            poin_tambah: poin,
+            batas_atas: batas,
+            diubah_oleh: user.id,
+          }))
+        );
+      }
+
+      void dbAppendActivityLog({
+        kategori: 'pengaturan',
+        aksi: 'salin_katrol_semua_kelas',
+        pelaku_id: user.id,
+        pelaku_nama: user.nama,
+        pelaku_role: user.role,
+        mapel_id: mapel.id,
+        mapel_nama: mapel.nama,
+        ringkasan:
+          poin > 0
+            ? `Menyalin katrol ${mapel.nama} (+${poin}, maks ${batas}) ke ${kelasNames.length} kelas`
+            : `Menghapus katrol ${mapel.nama} dari seluruh ${kelasNames.length} kelas`,
+        detail: {poin_tambah: poin, batas_atas: batas, kelas_count: kelasNames.length},
+      });
+
+      res.json({
+        mapel_id: mapel.id,
+        mapel_nama: mapel.nama,
+        poin_tambah: poin,
+        batas_atas: batas,
+        kelas_count: kelasNames.length,
+      });
+    }
+  );
 
   // Global API error fallback
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {

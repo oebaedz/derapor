@@ -1689,10 +1689,10 @@ export function RaporWaliView({
                 <div
                   className={
                     previewZoom === '75'
-                      ? 'origin-top scale-75 print:scale-100'
+                      ? 'rapor-zoom-75 flex justify-center print:block'
                       : previewZoom === 'fit'
-                        ? 'max-w-full overflow-x-auto print:overflow-visible [&_.rapor-sheet-page]:max-w-full'
-                        : ''
+                        ? 'rapor-zoom-fit flex justify-center print:block'
+                        : 'flex justify-center print:block'
                   }
                 >
                   <RaporPrintSheets

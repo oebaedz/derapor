@@ -44,6 +44,38 @@ input[type="number"] {
   margin: 10mm 12mm;
 }
 
+.rapor-zoom-75 {
+  zoom: 0.75;
+}
+
+.rapor-zoom-fit {
+  zoom: 1;
+}
+
+@media (max-width: 920px) {
+  .rapor-zoom-fit {
+    zoom: 0.8;
+  }
+}
+
+@media (max-width: 720px) {
+  .rapor-zoom-fit {
+    zoom: 0.64;
+  }
+}
+
+@media (max-width: 560px) {
+  .rapor-zoom-fit {
+    zoom: 0.48;
+  }
+}
+
+@media (max-width: 420px) {
+  .rapor-zoom-fit {
+    zoom: 0.4;
+  }
+}
+
 @media print {
   html,
   body {
@@ -51,6 +83,12 @@ input[type="number"] {
     color: #000000 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  .rapor-zoom-75,
+  .rapor-zoom-fit {
+    zoom: 1 !important;
+    transform: none !important;
   }
 
   .rapor-sheet-page {
@@ -62,13 +100,15 @@ input[type="number"] {
     border: none !important;
     border-radius: 0 !important;
     box-shadow: none !important;
+    color: #000000 !important;
     break-after: page;
     page-break-after: always;
   }
 
   .rapor-sheet-page.rapor-sheet-cover,
-  .rapor-sheet-page.rapor-sheet-identitas {
-    min-height: 256mm !important;
+  .rapor-sheet-page.rapor-sheet-identitas,
+  .rapor-sheet-page.rapor-sheet-fixed {
+    min-height: 274mm !important;
   }
 
   .rapor-sheet-page:last-child {
@@ -90,4 +130,3 @@ input[type="number"] {
     display: table-header-group;
   }
 }
-

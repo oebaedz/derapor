@@ -23,6 +23,7 @@ export const SB_TABLES = {
   rapor_capaian_mapel: 'smf_rapor_capaian_mapel',
   rapor_status_kelas: 'smf_rapor_status_kelas',
   activity_logs: 'smf_activity_logs',
+  katrol_nilai: 'smf_katrol_nilai',
 } as const;
 
 let cachedClient: SupabaseClient | null = null;
