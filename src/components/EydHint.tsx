@@ -1,11 +1,12 @@
 import {AlertCircle, Eye, RotateCcw, Sparkles} from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {checkEydText, countEydWords, normalizeEydConfig} from '../lib/eydChecker';
-import type {EydConfig} from '../types';
+import {checkEydText, countEydWords, getEffectiveEydConfig} from '../lib/eydChecker';
+import type {EydCheckMode, EydConfig} from '../types';
 
 interface Props {
   value: string;
   config?: EydConfig;
+  mode?: EydCheckMode;
   disabled?: boolean;
   onApplyFix?: (fixedText: string) => void;
   undoValue?: string | null;
@@ -20,6 +21,7 @@ interface Props {
 export function EydHint({
   value,
   config,
+  mode = 'capaian',
   disabled,
   onApplyFix,
   undoValue,
@@ -52,11 +54,11 @@ export function EydHint({
     return () => window.clearTimeout(timer);
   }, [value, forceCheck]);
 
-  const effectiveConfig = useMemo(() => normalizeEydConfig(config), [config]);
+  const effectiveConfig = useMemo(() => getEffectiveEydConfig(config, mode), [config, mode]);
 
   const result = useMemo(
-    () => checkEydText(debouncedValue, config),
-    [debouncedValue, config]
+    () => checkEydText(debouncedValue, config, mode),
+    [debouncedValue, config, mode]
   );
 
   useEffect(() => {
@@ -70,7 +72,7 @@ export function EydHint({
   const isOverWarnLimit = charCount > warnCharLimit;
   const hasUndo = undoValue !== undefined && undoValue !== null && !disabled && Boolean(onUndo);
   const showIssues =
-    config?.aktif !== false && Boolean(debouncedValue.trim()) && result.issues.length > 0;
+    effectiveConfig.aktif && Boolean(debouncedValue.trim()) && result.issues.length > 0;
 
   if (!showIssues && !hasUndo && (!showWordCount || charCount === 0)) {
     return null;

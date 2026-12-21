@@ -14,6 +14,8 @@ export type PermissionKey =
   | 'rapor.isi_non_mapel'
   | 'rapor.cetak'
   | 'rapor.edit_identitas'
+  | 'rapor.edit_program_wali'
+  | 'rapor.edit_ekskul_wali'
   | 'ekskul.edit_own'
   | 'monitoring.kelengkapan_all'
   | 'admin.kelola_deadline';
@@ -134,6 +136,21 @@ export interface EydCorrectionRule {
   benar: string;
 }
 
+export type EydCheckMode = 'capaian' | 'catatan_wali';
+
+export interface EydCatatanWaliConfig {
+  aktif: boolean;
+  wajib_awalan_aktif: boolean;
+  awalan_subjek: string[];
+  cek_predikat_aktif: boolean;
+  kata_imperatif: string[];
+  min_kata_aktif: boolean;
+  min_kata: number;
+  wajib_kapital_awal: boolean;
+  wajib_titik_akhir: boolean;
+  cek_ejaan_dasar: boolean;
+}
+
 export interface EydConfig {
   aktif: boolean;
   wajib_awalan_aktif: boolean;
@@ -147,6 +164,7 @@ export interface EydConfig {
   cek_ejaan_dasar: boolean;
   koreksi_kustom: EydCorrectionRule[];
   exclude_kata: string[];
+  catatan_wali?: EydCatatanWaliConfig;
 }
 
 export interface PengaturanData {

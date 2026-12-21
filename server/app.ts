@@ -6032,10 +6032,18 @@ export function createApiApp(): express.Express {
     const canIsiRapor = hasPermission(user, pengaturan, 'rapor.isi_non_mapel');
     const canCetakRapor = hasPermission(user, pengaturan, 'rapor.cetak');
     const canEditIdentitas = hasPermission(user, pengaturan, 'rapor.edit_identitas');
+    const canEditProgramWali = hasPermission(user, pengaturan, 'rapor.edit_program_wali');
+    const canEditEkskulWali = hasPermission(user, pengaturan, 'rapor.edit_ekskul_wali');
     const hasMonitoringAll =
       user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
 
-    if (!canIsiRapor && !canCetakRapor && !canEditIdentitas) {
+    if (
+      !canIsiRapor &&
+      !canCetakRapor &&
+      !canEditIdentitas &&
+      !canEditProgramWali &&
+      !canEditEkskulWali
+    ) {
       res.status(403).json({error: 'Anda tidak memiliki izin mengakses menu Rapor.'});
       return;
     }
@@ -6356,7 +6364,10 @@ export function createApiApp(): express.Express {
       res.status(403).json({error: 'Menu Rapor saat ini dinonaktifkan oleh Admin.'});
       return;
     }
-    if (!hasPermission(user, pengaturan, 'rapor.isi_non_mapel')) {
+    const canIsiRapor = hasPermission(user, pengaturan, 'rapor.isi_non_mapel');
+    const canEditProgramWali = hasPermission(user, pengaturan, 'rapor.edit_program_wali');
+    const canEditEkskulWali = hasPermission(user, pengaturan, 'rapor.edit_ekskul_wali');
+    if (!canIsiRapor && !canEditProgramWali && !canEditEkskulWali) {
       res.status(403).json({error: 'Anda tidak memiliki izin mengisi atau mengubah data rapor non-mapel.'});
       return;
     }
@@ -6386,13 +6397,14 @@ export function createApiApp(): express.Express {
       }
     }
 
-    const rawProfil = Array.isArray(req.body?.profil_lulusan)
-      ? req.body.profil_lulusan.map((p: Record<string, unknown>) => ({
-          dimensi_kode: Number(p?.dimensi_kode),
-          predikat: String(p?.predikat ?? '').trim().slice(0, 80),
-          deskripsi: String(p?.deskripsi ?? '').trim().slice(0, 1000),
-        }))
-      : undefined;
+    const rawProfil =
+      canIsiRapor && Array.isArray(req.body?.profil_lulusan)
+        ? req.body.profil_lulusan.map((p: Record<string, unknown>) => ({
+            dimensi_kode: Number(p?.dimensi_kode),
+            predikat: String(p?.predikat ?? '').trim().slice(0, 80),
+            deskripsi: String(p?.deskripsi ?? '').trim().slice(0, 1000),
+          }))
+        : undefined;
 
     if (rawProfil) {
       const incompleteProfil = rawProfil.find(
@@ -6424,7 +6436,11 @@ export function createApiApp(): express.Express {
         }
       | undefined;
 
-    if (req.body?.program_unggulan && typeof req.body.program_unggulan === 'object') {
+    if (
+      canEditProgramWali &&
+      req.body?.program_unggulan &&
+      typeof req.body.program_unggulan === 'object'
+    ) {
       const rawProg = req.body.program_unggulan as Record<string, unknown>;
       const rawUtama = rawProg.utama as Record<string, unknown> | null | undefined;
       const rawKanvas = rawProg.kanvas as Record<string, unknown> | null | undefined;
@@ -6484,34 +6500,8 @@ export function createApiApp(): express.Express {
         };
       }
 
-      let kanvasLockedByMentor = false;
-      if (user.role !== 'admin') {
-        const [pkBundle, mentorBundle, existingRapor] = await Promise.all([
-          dbListProgramKelas(true),
-          dbListMentorKanvas(),
-          dbGetRaporKelasBundle([siswa.id]),
-        ]);
-        const existingKanvasKelas =
-          existingRapor.program_unggulan.find((p) => p.kategori === 'kanvas')?.kelas_program || '';
-        const submittedKanvasKelas =
-          rawKanvas && typeof rawKanvas === 'object' ? String(rawKanvas.kelas_program ?? '') : '';
-        const checkKelasNames = new Set(
-          [existingKanvasKelas.trim().toLowerCase(), submittedKanvasKelas.trim().toLowerCase()].filter(
-            Boolean
-          )
-        );
-        const mentoredPkIds = new Set(mentorBundle.rows.map((m) => m.program_kelas_id));
-        kanvasLockedByMentor = pkBundle.rows.some(
-          (pk) =>
-            pk.program === 'KANVAS' &&
-            mentoredPkIds.has(pk.id) &&
-            checkKelasNames.has(pk.nama.trim().toLowerCase())
-        );
-      }
-
-      const kanvas = kanvasLockedByMentor
-        ? undefined
-        : rawKanvas && typeof rawKanvas === 'object'
+      const kanvas =
+        rawKanvas && typeof rawKanvas === 'object'
           ? {
               kelas_program: String(rawKanvas.kelas_program ?? '').trim().slice(0, 80),
               predikat: String(rawKanvas.predikat ?? '').trim().slice(0, 80),
@@ -6528,7 +6518,7 @@ export function createApiApp(): express.Express {
     }
 
     const rawEkskul =
-      user.role === 'admin' && Array.isArray(req.body?.ekskul)
+      canEditEkskulWali && Array.isArray(req.body?.ekskul)
         ? req.body.ekskul.slice(0, 10).map((e: Record<string, unknown>) => ({
             ekskul_id:
               typeof e?.ekskul_id === 'string' && e.ekskul_id.trim() ? e.ekskul_id.trim() : null,
@@ -6562,7 +6552,7 @@ export function createApiApp(): express.Express {
         }
       | undefined;
 
-    if (req.body?.catatan && typeof req.body.catatan === 'object') {
+    if (canIsiRapor && req.body?.catatan && typeof req.body.catatan === 'object') {
       const c = req.body.catatan as Record<string, unknown>;
       const parseDays = (v: unknown) => {
         const n = Number(v);

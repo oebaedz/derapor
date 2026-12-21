@@ -15,9 +15,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Nilai Sumatif — SMP Darul Lughah Wal Karomah',
-          short_name: 'NilaiSumatif',
-          description: 'Aplikasi input nilai sumatif akhir tahun, leger otomatis, dan notifikasi WAHA.',
+          name: 'deRapor * SMP DWK',
+          short_name: 'deRapor DWK',
+          description: 'Aplikasi rapor dan penilaian digital SMP Darul Lughah Wal Karomah.',
           theme_color: '#0F766E',
           background_color: '#F8FAFC',
           display: 'standalone',

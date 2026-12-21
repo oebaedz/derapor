@@ -17,6 +17,7 @@ import {
   Printer,
   RotateCcw,
   Save,
+  Search,
   ShieldCheck,
   Sparkles,
   Tags,
@@ -30,7 +31,7 @@ import {
 import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {formatTanggalIndo, toDateInputValue} from '../lib/dateFormat';
-import {checkEydText} from '../lib/eydChecker';
+import {checkEydText, getEffectiveEydConfig} from '../lib/eydChecker';
 import {hasPermission} from '../lib/permissions';
 import {readNavViewState, readViewState, writeViewState} from '../lib/viewStateCache';
 import type {
@@ -314,6 +315,14 @@ export function RaporWaliView({
   const [descBlurred, setDescBlurred] = useState<Record<string, boolean>>({});
   const [descSaveAttempted, setDescSaveAttempted] = useState(false);
 
+  const [sidebarSearch, setSidebarSearch] = useState('');
+  const [sidebarFilter, setSidebarFilter] = useState<'semua' | 'belum'>('semua');
+  const [batchSearch, setBatchSearch] = useState('');
+  const [batchFilter, setBatchFilter] = useState<'semua' | 'kosong' | 'eyd'>('semua');
+  const [batchUndoMap, setBatchUndoMap] = useState<Record<string, {prev: string; label: string}>>({});
+  const [printSearch, setPrintSearch] = useState('');
+  const [printFilter, setPrintFilter] = useState<'semua' | 'siap' | 'belum'>('semua');
+
   const [batchRows, setBatchRows] = useState<Record<string, BatchCatatanRow>>({});
   const [savingBatch, setSavingBatch] = useState(false);
   const [cetakData, setCetakData] = useState<RaporCetakDataResponse | null>(null);
@@ -369,7 +378,27 @@ export function RaporWaliView({
   const canCetakRapor = hasPermission(user, effectivePengaturan, 'rapor.cetak');
   const kelasStatus: RaporKelasStatusType = data?.kelas_status?.status || 'draft';
   const isStatusLocked = kelasStatus !== 'draft' && user.role !== 'admin';
+  const canAccessActiveKelas =
+    hasMonitoringAll || (Boolean(user.kelas_wali) && user.kelas_wali === activeKelasName);
+  const canEditProgramWali =
+    hasPermission(user, effectivePengaturan, 'rapor.edit_program_wali') &&
+    canAccessActiveKelas &&
+    !isStatusLocked;
+  const canEditEkskulWali =
+    hasPermission(user, effectivePengaturan, 'rapor.edit_ekskul_wali') &&
+    canAccessActiveKelas &&
+    !isStatusLocked;
+  const isProgramReadOnly = !canEditProgramWali;
+  const isEkskulReadOnly = !canEditEkskulWali;
   const readOnly = !canIsiRapor || isStatusLocked;
+  const canSaveCurrentSubTab =
+    subTab === 'profil' ? !readOnly : !isProgramReadOnly || !isEkskulReadOnly;
+  const programEkskulSaveLabel =
+    canEditProgramWali && canEditEkskulWali
+      ? 'Simpan Program & Ekskul'
+      : canEditEkskulWali
+        ? 'Simpan Ekskul'
+        : 'Simpan Program';
 
   useEffect(() => {
     const nextMode = !canCetakRapor && initialPageMode === 'cetak' ? 'isian' : initialPageMode;
@@ -702,6 +731,131 @@ export function RaporWaliView({
     };
   }, [cetakData, data?.kelas]);
 
+  const isStudentPrintReady = useCallback(
+    (s: SiswaIdentitas): boolean => {
+      const p = studentProgressMap.get(s.id);
+      const totalMapel = academicProgressInfo.totalMapel;
+      const nilaiOk =
+        !academicProgressInfo.loaded ||
+        totalMapel === 0 ||
+        (academicProgressInfo.filledBySiswa.get(s.id) || 0) === totalMapel;
+      const capaianOk =
+        !academicProgressInfo.loaded ||
+        totalMapel === 0 ||
+        (academicProgressInfo.capaianBySiswa.get(s.id) || 0) === totalMapel;
+      return Boolean(
+        isIdentityComplete(s) &&
+          p &&
+          p.profilCount === 8 &&
+          p.hasProgram &&
+          p.hasCatatan &&
+          nilaiOk &&
+          capaianOk
+      );
+    },
+    [studentProgressMap, academicProgressInfo]
+  );
+
+  const readyToPrintCount = useMemo(
+    () => students.filter((s) => isStudentPrintReady(s)).length,
+    [students, isStudentPrintReady]
+  );
+
+  const sidebarFilteredStudents = useMemo(() => {
+    const q = sidebarSearch.trim().toLowerCase();
+    return students.filter((s) => {
+      if (
+        q &&
+        !s.nama.toLowerCase().includes(q) &&
+        !(s.nisn || '').toLowerCase().includes(q) &&
+        !(s.nis || '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (sidebarFilter === 'belum') {
+        const p = studentProgressMap.get(s.id);
+        const complete =
+          subTab === 'profil'
+            ? Boolean(p && p.profilCount === 8)
+            : Boolean(p && p.hasProgram);
+        if (complete) return false;
+      }
+      return true;
+    });
+  }, [students, sidebarSearch, sidebarFilter, studentProgressMap, subTab]);
+
+  const catatanEydActive = useMemo(
+    () => getEffectiveEydConfig(effectivePengaturan?.eyd_config, 'catatan_wali').aktif,
+    [effectivePengaturan?.eyd_config]
+  );
+
+  const batchEydStats = useMemo(() => {
+    const issueSet = new Set<string>();
+    const fixableList: Array<{siswa_id: string; prevText: string; fixedText: string}> = [];
+    if (!catatanEydActive) {
+      return {issueSet, fixableList};
+    }
+    const eydCfg = effectivePengaturan?.eyd_config;
+    for (const s of students) {
+      const text = batchRows[s.id]?.catatan_wali || '';
+      if (!text.trim()) continue;
+      const res = checkEydText(text, eydCfg, 'catatan_wali');
+      if (res.issues.length > 0) {
+        issueSet.add(s.id);
+      }
+      if (res.canAutoFix) {
+        fixableList.push({siswa_id: s.id, prevText: text, fixedText: res.fixedText});
+      }
+    }
+    return {issueSet, fixableList};
+  }, [students, batchRows, effectivePengaturan?.eyd_config, catatanEydActive]);
+
+  const batchFilteredStudents = useMemo(() => {
+    const q = batchSearch.trim().toLowerCase();
+    return students.filter((s) => {
+      if (
+        q &&
+        !s.nama.toLowerCase().includes(q) &&
+        !(s.nisn || '').toLowerCase().includes(q) &&
+        !(s.nis || '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (batchFilter === 'kosong') {
+        const cat = (batchRows[s.id]?.catatan_wali || '').trim();
+        if (cat.length > 0) return false;
+      } else if (batchFilter === 'eyd') {
+        if (!batchEydStats.issueSet.has(s.id)) return false;
+      }
+      return true;
+    });
+  }, [students, batchSearch, batchFilter, batchRows, batchEydStats.issueSet]);
+
+  const batchEmptyCount = useMemo(() => {
+    let count = 0;
+    for (const s of students) {
+      if (!(batchRows[s.id]?.catatan_wali || '').trim()) count++;
+    }
+    return count;
+  }, [students, batchRows]);
+
+  const printFilteredStudents = useMemo(() => {
+    const q = printSearch.trim().toLowerCase();
+    return students.filter((s) => {
+      if (
+        q &&
+        !s.nama.toLowerCase().includes(q) &&
+        !(s.nisn || '').toLowerCase().includes(q) &&
+        !(s.nis || '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (printFilter === 'siap' && !isStudentPrintReady(s)) return false;
+      if (printFilter === 'belum' && isStudentPrintReady(s)) return false;
+      return true;
+    });
+  }, [students, printSearch, printFilter, isStudentPrintReady]);
+
   const prePrintHealth = useMemo(() => {
     const metadataIssues: string[] = [];
     const detailItems: Array<{siswaNama: string; mapelNama: string; pesan: string}> = [];
@@ -850,7 +1004,9 @@ export function RaporWaliView({
   };
 
   const handleSaveStudent = async (advanceNext = false): Promise<boolean> => {
-    if (!currentStudent || readOnly || subTab === 'absensi_catatan') return false;
+    if (!currentStudent || subTab === 'absensi_catatan') return false;
+    if (subTab === 'profil' && readOnly) return false;
+    if (subTab === 'program_ekskul' && !canEditProgramWali && !canEditEkskulWali) return false;
     setDescSaveAttempted(true);
 
     if (subTab === 'profil') {
@@ -870,16 +1026,14 @@ export function RaporWaliView({
       }
     }
 
-    if (
-      subTab === 'program_ekskul' &&
-      !draft.utamaProgram &&
-      (draft.utamaKelas.trim() || draft.utamaPredikat.trim() || draft.utamaKeterangan.trim())
-    ) {
-      toast.error('Pilih Program Utama (Kitab Kuning atau Tahfizh) pada Baris 1 terlebih dahulu.');
-      return false;
-    }
-
-    if (subTab === 'program_ekskul') {
+    if (subTab === 'program_ekskul' && canEditProgramWali) {
+      if (
+        !draft.utamaProgram &&
+        (draft.utamaKelas.trim() || draft.utamaPredikat.trim() || draft.utamaKeterangan.trim())
+      ) {
+        toast.error('Pilih Program Utama (Kitab Kuning atau Tahfizh) pada Baris 1 terlebih dahulu.');
+        return false;
+      }
       const konversiPred =
         data?.program_konversi_source
           ? data.program_konversi_source.by_siswa[currentStudent.id]?.predikat || ''
@@ -888,33 +1042,24 @@ export function RaporWaliView({
         toast.error(`Keterangan capaian Program Utama (${draft.utamaProgram}) wajib diisi.`);
         return false;
       }
-      const savedKanvasKelas = (currentKanvasSavedRow?.kelas_program || '').trim().toLowerCase();
-      const draftKanvasKelas = draft.kanvasKelas.trim().toLowerCase();
-      const mentorsMap = data?.kanvas_mentors_by_kelas || {};
-      const kanvasLocked =
-        user.role !== 'admin' &&
-        Object.entries(mentorsMap).some(([kName, names]) => {
-          const kn = kName.trim().toLowerCase();
-          return names.length > 0 && (kn === savedKanvasKelas || kn === draftKanvasKelas);
-        });
       if (
-        !kanvasLocked &&
         (draft.kanvasKelas.trim() || draft.kanvasPredikat.trim()) &&
         !draft.kanvasKeterangan.trim()
       ) {
         toast.error('Keterangan capaian program KANVAS wajib diisi.');
         return false;
       }
-      if (user.role === 'admin') {
-        const invalidEk = draft.ekskul.find(
-          (e) =>
-            (e.nama_ekskul.trim() || e.predikat.trim() || e.keterangan.trim()) &&
-            (!e.nama_ekskul.trim() || !e.predikat.trim() || !e.keterangan.trim())
-        );
-        if (invalidEk) {
-          toast.error('Nama kegiatan, predikat, dan keterangan ekstrakurikuler wajib diisi lengkap.');
-          return false;
-        }
+    }
+
+    if (subTab === 'program_ekskul' && canEditEkskulWali) {
+      const invalidEk = draft.ekskul.find(
+        (e) =>
+          (e.nama_ekskul.trim() || e.predikat.trim() || e.keterangan.trim()) &&
+          (!e.nama_ekskul.trim() || !e.predikat.trim() || !e.keterangan.trim())
+      );
+      if (invalidEk) {
+        toast.error('Nama kegiatan, predikat, dan keterangan ekstrakurikuler wajib diisi lengkap.');
+        return false;
       }
     }
 
@@ -924,18 +1069,6 @@ export function RaporWaliView({
         data?.program_konversi_source
           ? data.program_konversi_source.by_siswa[currentStudent.id]?.predikat || ''
           : null;
-
-      const mentorsMap = data?.kanvas_mentors_by_kelas || {};
-      const savedKanvasKelas = (currentKanvasSavedRow?.kelas_program || '').trim().toLowerCase();
-      const draftKanvasKelas = draft.kanvasKelas.trim().toLowerCase();
-      const hasMentoredSaved = Object.entries(mentorsMap).some(
-        ([kName, names]) => kName.trim().toLowerCase() === savedKanvasKelas && names.length > 0
-      );
-      const hasMentoredDraft = Object.entries(mentorsMap).some(
-        ([kName, names]) => kName.trim().toLowerCase() === draftKanvasKelas && names.length > 0
-      );
-      const kanvasLockedByMentor =
-        user.role !== 'admin' && (hasMentoredSaved || hasMentoredDraft);
 
       const payload =
         subTab === 'profil'
@@ -947,21 +1080,20 @@ export function RaporWaliView({
               })),
             }
           : {
-              program_unggulan: {
-                utama: draft.utamaProgram
-                  ? {
-                      program: draft.utamaProgram,
-                      kelas_program: draft.utamaKelas,
-                      predikat:
-                        konversiLockedPredikat !== null
-                          ? konversiLockedPredikat
-                          : draft.utamaPredikat,
-                      keterangan: draft.utamaKeterangan,
-                    }
-                  : null,
-                ...(kanvasLockedByMentor
-                  ? {}
-                  : {
+              ...(canEditProgramWali
+                ? {
+                    program_unggulan: {
+                      utama: draft.utamaProgram
+                        ? {
+                            program: draft.utamaProgram,
+                            kelas_program: draft.utamaKelas,
+                            predikat:
+                              konversiLockedPredikat !== null
+                                ? konversiLockedPredikat
+                                : draft.utamaPredikat,
+                            keterangan: draft.utamaKeterangan,
+                          }
+                        : null,
                       kanvas:
                         draft.kanvasKelas.trim() ||
                         draft.kanvasPredikat.trim() ||
@@ -972,9 +1104,10 @@ export function RaporWaliView({
                               keterangan: draft.kanvasKeterangan,
                             }
                           : null,
-                    }),
-              },
-              ...(user.role === 'admin'
+                    },
+                  }
+                : {}),
+              ...(canEditEkskulWali
                 ? {ekskul: draft.ekskul.filter((e) => e.nama_ekskul.trim().length > 0)}
                 : {}),
             };
@@ -1002,11 +1135,15 @@ export function RaporWaliView({
                 ],
               }
             : {
-                program_unggulan: [
-                  ...prev.program_unggulan.filter((p) => p.siswa_id !== currentStudent.id),
-                  ...saved.program_unggulan,
-                ],
-                ...(user.role === 'admin'
+                ...(canEditProgramWali
+                  ? {
+                      program_unggulan: [
+                        ...prev.program_unggulan.filter((p) => p.siswa_id !== currentStudent.id),
+                        ...saved.program_unggulan,
+                      ],
+                    }
+                  : {}),
+                ...(canEditEkskulWali
                   ? {
                       ekskul: [
                         ...prev.ekskul.filter((e) => e.siswa_id !== currentStudent.id),
@@ -1022,7 +1159,11 @@ export function RaporWaliView({
       toast.success(
         subTab === 'profil'
           ? `Dimensi Profil ${currentStudent.nama} disimpan.`
-          : `Program & Ekskul ${currentStudent.nama} disimpan.`
+          : canEditProgramWali && canEditEkskulWali
+            ? `Program & Ekskul ${currentStudent.nama} disimpan.`
+            : canEditEkskulWali
+              ? `Ekskul ${currentStudent.nama} disimpan.`
+              : `Program Unggulan ${currentStudent.nama} disimpan.`
       );
 
       if (advanceNext && selectedIndex >= 0 && selectedIndex < students.length - 1) {
@@ -1131,28 +1272,36 @@ export function RaporWaliView({
     setSubTab(nextTab);
   };
 
-  const handleOpenStudentProfil = (siswaId: string) => {
+  const handleOpenStudentTab = (siswaId: string, targetTab: RaporSubTab) => {
     if ((dirty || batchDirty) && !readOnly) {
       setConfirmState({
-        title: 'Perubahan Absensi & Catatan Belum Disimpan',
+        title: 'Perubahan Belum Disimpan',
         message:
-          'Ada perubahan absensi atau catatan kelas yang belum disimpan. Batalkan untuk kembali menyimpan, atau buang perubahan dan buka profil siswa.',
-        confirmLabel: 'Buang & Buka Profil',
+          'Ada perubahan yang belum disimpan. Batalkan untuk kembali menyimpan, atau buang perubahan dan pindah ke siswa/tab yang dipilih.',
+        confirmLabel: 'Buang & Lanjut',
         onConfirm: () => {
           setConfirmState(null);
           resetUnsavedDrafts();
           setPageMode('isian');
           onPageModeChange?.('isian', activeKelasName || selectedKelas);
-          setSelectedSiswaId(siswaId);
-          setSubTab('profil');
+          if (targetTab !== 'absensi_catatan') {
+            setSelectedSiswaId(siswaId);
+          }
+          setSubTab(targetTab);
         },
       });
       return;
     }
     setPageMode('isian');
     onPageModeChange?.('isian', activeKelasName || selectedKelas);
-    setSelectedSiswaId(siswaId);
-    setSubTab('profil');
+    if (targetTab !== 'absensi_catatan') {
+      setSelectedSiswaId(siswaId);
+    }
+    setSubTab(targetTab);
+  };
+
+  const handleOpenStudentProfil = (siswaId: string) => {
+    handleOpenStudentTab(siswaId, 'profil');
   };
 
   const handleSelectKelas = (nextKelas: string) => {
@@ -1381,7 +1530,7 @@ export function RaporWaliView({
   const konversiSource = data.program_konversi_source || null;
   const currentKonversiInfo =
     konversiSource && currentStudent ? konversiSource.by_siswa[currentStudent.id] || null : null;
-  const isKanvasLockedByMentor = user.role !== 'admin' && savedKanvasMentors.length > 0;
+  const isKanvasLockedByMentor = isProgramReadOnly;
 
   const hasAnySectionChecked =
     docMode !== 'rapor' || printSections.cover || printSections.identitas || printSections.rapor;
@@ -1417,8 +1566,8 @@ export function RaporWaliView({
   return (
     <div className="space-y-4 sm:space-y-5 print:space-y-0">
       {/* Header Toolbar + Page Sub-Tabs (Isian Rapor / Cetak Rapor) */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3.5 print:hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5 space-y-2.5 sm:space-y-3.5 print:hidden">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
             <h1 className="font-display text-lg sm:text-2xl font-bold text-slate-900">
               Rapor Siswa {data.kelas ? `— Kelas ${data.kelas}` : ''}
@@ -1426,11 +1575,35 @@ export function RaporWaliView({
             <p className="text-xs sm:text-sm text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
               <span>{classSummary.total} siswa aktif</span>
               <span aria-hidden="true">·</span>
-              <span>Dimensi Profil 8/8: {classSummary.profilComplete}/{classSummary.total}</span>
+              <span
+                className={
+                  classSummary.total > 0 && classSummary.profilComplete === classSummary.total
+                    ? 'font-semibold text-emerald-700'
+                    : 'font-medium text-amber-700'
+                }
+              >
+                Profil 8/8: {classSummary.profilComplete}/{classSummary.total}
+              </span>
               <span aria-hidden="true">·</span>
-              <span>Program Unggulan: {classSummary.programCount}/{classSummary.total}</span>
+              <span
+                className={
+                  classSummary.total > 0 && classSummary.programCount === classSummary.total
+                    ? 'font-semibold text-emerald-700'
+                    : 'font-medium text-amber-700'
+                }
+              >
+                Program: {classSummary.programCount}/{classSummary.total}
+              </span>
               <span aria-hidden="true">·</span>
-              <span>Absensi &amp; Catatan: {classSummary.catatanCount}/{classSummary.total}</span>
+              <span
+                className={
+                  classSummary.total > 0 && classSummary.catatanCount === classSummary.total
+                    ? 'font-semibold text-emerald-700'
+                    : 'font-medium text-amber-700'
+                }
+              >
+                Catatan: {classSummary.catatanCount}/{classSummary.total}
+              </span>
             </p>
           </div>
 
@@ -1509,21 +1682,37 @@ export function RaporWaliView({
         )}
 
         {data.migration_required && (
-          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
+          <div className="p-3 sm:p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <div>
-              <span className="font-semibold">Migrasi tabel rapor diperlukan di Supabase:</span>{' '}
-              Jalankan file <code className="font-mono bg-amber-100 px-1 rounded">supabase/migrations/20261208_rapor_fase1_fase3.sql</code> di SQL Editor Supabase agar data Profil Lulusan, Program Unggulan, Ekstrakurikuler, dan Absensi dapat disimpan.
+              {user.role === 'admin' ? (
+                <>
+                  <span className="font-semibold">Migrasi tabel rapor diperlukan di Supabase:</span>{' '}
+                  Jalankan file <code className="font-mono bg-amber-100 px-1 rounded">supabase/migrations/20261208_rapor_fase1_fase3.sql</code> di SQL Editor Supabase agar data Profil Lulusan, Program Unggulan, Ekstrakurikuler, dan Absensi dapat disimpan.
+                </>
+              ) : (
+                <span>
+                  Fitur penyimpanan rapor sedang disiapkan oleh Admin. Silakan coba lagi setelah aktivasi selesai.
+                </span>
+              )}
             </div>
           </div>
         )}
 
         {(data.status_migration_required || data.keputusan_migration_required) && (
-          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
+          <div className="p-3 sm:p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <div>
-              <span className="font-semibold">Migrasi fitur pengesahan, keputusan kenaikan &amp; log aktivitas diperlukan:</span>{' '}
-              Jalankan <code className="font-mono bg-amber-100 px-1 rounded">supabase/migrations/20261212_rapor_cetak_audit_log.sql</code> di Supabase SQL Editor.
+              {user.role === 'admin' ? (
+                <>
+                  <span className="font-semibold">Migrasi fitur pengesahan, keputusan kenaikan &amp; log aktivitas diperlukan:</span>{' '}
+                  Jalankan <code className="font-mono bg-amber-100 px-1 rounded">supabase/migrations/20261212_rapor_cetak_audit_log.sql</code> di Supabase SQL Editor.
+                </>
+              ) : (
+                <span>
+                  Fitur pengesahan dan keputusan kenaikan sedang disiapkan oleh Admin.
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -1796,25 +1985,11 @@ export function RaporWaliView({
                 Siap Cetak Penuh
               </div>
               <div className="mt-1 font-mono text-xl sm:text-2xl font-bold text-teal-700 tabular-nums">
-                {
-                  students.filter((s) => {
-                    const p = studentProgressMap.get(s.id);
-                    const totalMapel = academicProgressInfo.totalMapel;
-                    const nilaiOk =
-                      !academicProgressInfo.loaded ||
-                      totalMapel === 0 ||
-                      (academicProgressInfo.filledBySiswa.get(s.id) || 0) === totalMapel;
-                    const capaianOk =
-                      !academicProgressInfo.loaded ||
-                      totalMapel === 0 ||
-                      (academicProgressInfo.capaianBySiswa.get(s.id) || 0) === totalMapel;
-                    return Boolean(p && p.profilCount === 8 && p.hasProgram && p.hasCatatan && nilaiOk && capaianOk);
-                  }).length
-                }
+                {readyToPrintCount}
                 <span className="text-sm font-normal text-slate-400">/{students.length}</span>
               </div>
-              <div className="mt-1 text-[10px] sm:text-[11px] text-slate-500">
-                Nilai, capaian, profil, program &amp; catatan lengkap
+              <div className="mt-1 text-[11px] text-slate-500">
+                Identitas, nilai, capaian, profil, program &amp; catatan lengkap
               </div>
             </div>
 
@@ -1975,7 +2150,7 @@ export function RaporWaliView({
                   type="button"
                   disabled={loadingCetak || !hasAnySectionChecked || selectedPrintIds.length === 0}
                   onClick={() => void handleOpenPrintPreview(selectedPrintIds)}
-                  className="w-full sm:w-auto min-h-[40px] px-4 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                  className="w-full sm:w-auto min-h-[40px] px-4 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
                   <span>
@@ -1986,6 +2161,14 @@ export function RaporWaliView({
                 </button>
               </div>
             </div>
+
+            {(!hasAnySectionChecked || selectedPrintIds.length === 0) && (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5">
+                {!hasAnySectionChecked
+                  ? 'Centang minimal satu komponen rapor di bawah untuk mengaktifkan tombol cetak.'
+                  : 'Centang minimal satu siswa pada daftar kesiapan cetak di bawah untuk membuka pratinjau.'}
+              </p>
+            )}
 
             {/* Jenis Dokumen + Komponen Cetakan */}
             <div className="pt-3 border-t border-slate-100 flex flex-col gap-3">
@@ -2059,69 +2242,102 @@ export function RaporWaliView({
             </div>
           </section>
 
-          <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                  Daftar Siswa &amp; Kesiapan Cetak
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Centang siswa untuk cetak selektif atau cetak satuan langsung per baris.
-                </p>
+          <section className="bg-white border border-slate-200 rounded-2xl">
+            <div className="sticky top-16 z-20 bg-white/95 backdrop-blur-md rounded-t-2xl px-4 sm:px-5 py-3.5 border-b border-slate-200 shadow-xs space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                <div>
+                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                    Daftar Siswa &amp; Kesiapan Cetak
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    Siap penuh {readyToPrintCount}/{students.length} · Klik status Profil, Program, atau Catatan untuk langsung melengkapi.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPrintIds(students.map((s) => s.id))}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+                  >
+                    Pilih Semua ({students.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedPrintIds(students.filter((s) => isStudentPrintReady(s)).map((s) => s.id))
+                    }
+                    className="min-h-[34px] px-2.5 rounded-lg border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 cursor-pointer"
+                  >
+                    Pilih Siap ({readyToPrintCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPrintIds([])}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 cursor-pointer"
+                  >
+                    Kosongkan
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingCetak || !hasAnySectionChecked || selectedPrintIds.length === 0}
+                    onClick={() => void handleOpenPrintPreview(selectedPrintIds)}
+                    className="min-h-[34px] px-3 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Cetak ({selectedPrintIds.length})</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setSelectedPrintIds(students.map((s) => s.id))}
-                  className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-                >
-                  Pilih Semua ({students.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const readyIds = students
-                      .filter((s) => {
-                        const p = studentProgressMap.get(s.id);
-                        const totalMapel = academicProgressInfo.totalMapel;
-                        const nilaiOk =
-                          !academicProgressInfo.loaded ||
-                          totalMapel === 0 ||
-                          (academicProgressInfo.filledBySiswa.get(s.id) || 0) === totalMapel;
-                        const capaianOk =
-                          !academicProgressInfo.loaded ||
-                          totalMapel === 0 ||
-                          (academicProgressInfo.capaianBySiswa.get(s.id) || 0) === totalMapel;
-                        return Boolean(
-                          p && p.profilCount === 8 && p.hasProgram && p.hasCatatan && nilaiOk && capaianOk
-                        );
-                      })
-                      .map((s) => s.id);
-                    setSelectedPrintIds(readyIds);
-                  }}
-                  className="min-h-[32px] px-2.5 rounded-lg border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 cursor-pointer"
-                >
-                  Pilih Siap Cetak
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedPrintIds([])}
-                  className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 cursor-pointer"
-                >
-                  Kosongkan
-                </button>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="relative flex-1 max-w-xs">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={printSearch}
+                    onChange={(e) => setPrintSearch(e.target.value)}
+                    placeholder="Cari nama / NISN siswa..."
+                    className="w-full min-h-[34px] pl-8 pr-3 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+                <div className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                  {(
+                    [
+                      {id: 'semua', label: `Semua (${students.length})`},
+                      {id: 'siap', label: `Siap (${readyToPrintCount})`},
+                      {id: 'belum', label: `Belum (${Math.max(0, students.length - readyToPrintCount)})`},
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setPrintFilter(f.id)}
+                      className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold text-center whitespace-nowrap cursor-pointer transition-colors ${
+                        printFilter === f.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            <div className="md:hidden divide-y divide-slate-100">
-              {students.map((s, idx) => {
+            {printFilteredStudents.length === 0 ? (
+              <div className="p-6 text-center text-xs sm:text-sm text-slate-500">
+                Tidak ada siswa yang sesuai pencarian atau filter.
+              </div>
+            ) : (
+            <>
+            <div className="lg:hidden divide-y divide-slate-100">
+              {printFilteredStudents.map((s, idx) => {
                 const p = studentProgressMap.get(s.id);
                 const nilaiFilled = academicProgressInfo.filledBySiswa.get(s.id) || 0;
                 const capaianFilled = academicProgressInfo.capaianBySiswa.get(s.id) || 0;
                 const totalMapel = academicProgressInfo.totalMapel;
-                const nilaiOk = !academicProgressInfo.loaded || totalMapel === 0 || nilaiFilled === totalMapel;
-                const capaianOk = !academicProgressInfo.loaded || totalMapel === 0 || capaianFilled === totalMapel;
-                const ready = Boolean(p && p.profilCount === 8 && p.hasProgram && p.hasCatatan && nilaiOk && capaianOk);
+                const ready = isStudentPrintReady(s);
                 const checked = selectedPrintIds.includes(s.id);
                 return (
                   <div key={s.id} className="p-3.5 flex items-center justify-between gap-2.5">
@@ -2196,7 +2412,7 @@ export function RaporWaliView({
               })}
             </div>
 
-            <div className="hidden md:block overflow-x-auto">
+            <div className="hidden lg:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
@@ -2224,14 +2440,12 @@ export function RaporWaliView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
-                  {students.map((s, idx) => {
+                  {printFilteredStudents.map((s, idx) => {
                     const p = studentProgressMap.get(s.id);
                     const nilaiFilled = academicProgressInfo.filledBySiswa.get(s.id) || 0;
                     const capaianFilled = academicProgressInfo.capaianBySiswa.get(s.id) || 0;
                     const totalMapel = academicProgressInfo.totalMapel;
-                    const nilaiOk = !academicProgressInfo.loaded || totalMapel === 0 || nilaiFilled === totalMapel;
-                    const capaianOk = !academicProgressInfo.loaded || totalMapel === 0 || capaianFilled === totalMapel;
-                    const ready = Boolean(p && p.profilCount === 8 && p.hasProgram && p.hasCatatan && nilaiOk && capaianOk);
+                    const ready = isStudentPrintReady(s);
                     const idOk = isIdentityComplete(s);
                     const checked = selectedPrintIds.includes(s.id);
                     return (
@@ -2306,33 +2520,42 @@ export function RaporWaliView({
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-center font-mono tabular-nums">
-                          <span
-                            className={
+                          <button
+                            type="button"
+                            onClick={() => handleOpenStudentTab(s.id, 'profil')}
+                            title="Buka tab Dimensi Profil siswa ini"
+                            className={`text-xs hover:underline cursor-pointer ${
                               p?.profilCount === 8
                                 ? 'text-emerald-700 font-semibold'
-                                : 'text-amber-700'
-                            }
+                                : 'text-amber-700 font-medium'
+                            }`}
                           >
                             {p?.profilCount ?? 0}/8
-                          </span>
+                          </button>
                         </td>
                         <td className="py-2.5 px-3 text-center">
-                          <span
-                            className={
-                              p?.hasProgram ? 'text-emerald-700 font-semibold' : 'text-amber-700'
-                            }
+                          <button
+                            type="button"
+                            onClick={() => handleOpenStudentTab(s.id, 'program_ekskul')}
+                            title="Buka tab Program & Ekskul siswa ini"
+                            className={`text-xs hover:underline cursor-pointer ${
+                              p?.hasProgram ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-medium'
+                            }`}
                           >
                             {p?.hasProgram ? 'Lengkap' : 'Belum'}
-                          </span>
+                          </button>
                         </td>
                         <td className="py-2.5 px-3 text-center">
-                          <span
-                            className={
-                              p?.hasCatatan ? 'text-emerald-700 font-semibold' : 'text-amber-700'
-                            }
+                          <button
+                            type="button"
+                            onClick={() => handleOpenStudentTab(s.id, 'absensi_catatan')}
+                            title="Buka tab Absensi & Catatan"
+                            className={`text-xs hover:underline cursor-pointer ${
+                              p?.hasCatatan ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-medium'
+                            }`}
                           >
                             {p?.hasCatatan ? 'Terisi' : 'Kosong'}
-                          </span>
+                          </button>
                         </td>
                         <td className="py-2.5 px-3 text-center">
                           {ready ? (
@@ -2367,81 +2590,166 @@ export function RaporWaliView({
                 </tbody>
               </table>
             </div>
+            </>
+            )}
           </section>
         </div>
         )
       ) : subTab === 'absensi_catatan' ? (
         /* SUB-TAB 3: ABSENSI & CATATAN WALI KELAS (PER KELAS) */
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <ClipboardCheck className="w-4 h-4 text-teal-700 shrink-0 mt-1" />
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900">
-                  Ketidakhadiran dan Catatan Wali Kelas
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Isi jumlah hari ketidakhadiran dan catatan pembinaan untuk seluruh siswa di kelas sekaligus.
-                </p>
+        <div className="bg-white border border-slate-200 rounded-2xl">
+          <div className="sticky top-16 z-20 bg-white/95 backdrop-blur-md rounded-t-2xl px-4 sm:px-5 py-3.5 border-b border-slate-200 shadow-xs space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <ClipboardCheck className="w-4 h-4 text-teal-700 shrink-0 mt-1" />
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    Ketidakhadiran dan Catatan Wali Kelas
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    Catatan terisi {Math.max(0, students.length - batchEmptyCount)}/{students.length} siswa · Kelola absensi dan catatan seluruh kelas sekaligus.
+                  </p>
+                </div>
               </div>
+
+              {!readOnly && (
+                <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
+                  {data.pengaturan.semester === 'Genap' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const kStr = String(data.kelas || '');
+                        const naikText = /^9|^IX\b/i.test(kStr)
+                          ? 'Lulus dari Satuan Pendidikan'
+                          : /^8|^VIII\b/i.test(kStr)
+                            ? 'Naik ke Kelas IX'
+                            : /^7|^VII\b/i.test(kStr)
+                              ? 'Naik ke Kelas VIII'
+                              : 'Naik Kelas';
+                        handleFillDefaultKeputusan(naikText);
+                      }}
+                      className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Isi Massal Keputusan</span>
+                    </button>
+                  )}
+
+                  {catatanEydActive && batchEydStats.fixableList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fixMap = new Map(
+                          batchEydStats.fixableList.map((f) => [f.siswa_id, f.fixedText])
+                        );
+                        setBatchUndoMap((old) => {
+                          const next = {...old};
+                          for (const f of batchEydStats.fixableList) {
+                            next[f.siswa_id] = {prev: f.prevText, label: 'Urungkan perapian'};
+                          }
+                          return next;
+                        });
+                        setBatchRows((prev) => {
+                          const next = {...prev};
+                          for (const [sid, fixed] of fixMap.entries()) {
+                            if (next[sid]) {
+                              next[sid] = {...next[sid], catatan_wali: fixed};
+                            }
+                          }
+                          return next;
+                        });
+                        toast.success(
+                          `EYD catatan wali dirapikan untuk ${batchEydStats.fixableList.length} siswa. Anda masih bisa mengurungkan per baris.`
+                        );
+                      }}
+                      className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4 text-amber-600" />
+                      <span>Rapikan EYD ({batchEydStats.fixableList.length})</span>
+                    </button>
+                  )}
+
+                  {templateMassalAktif && (
+                    <button
+                      type="button"
+                      onClick={handleFillEmptySampleCatatan}
+                      className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4 text-teal-700" />
+                      <span>Isi Contoh Kosong</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleSaveBatch}
+                    disabled={savingBatch}
+                    className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>
+                      {savingBatch
+                        ? 'Menyimpan...'
+                        : batchDirty
+                          ? `Simpan (${changedBatchRows.length} Siswa)*`
+                          : 'Simpan Absensi & Catatan'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
-            {!readOnly && (
-              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
-                {(data.pengaturan.semester === 'Genap') && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const kStr = String(data.kelas || '');
-                      const naikText = /^9|^IX\b/i.test(kStr)
-                        ? 'Lulus dari Satuan Pendidikan'
-                        : /^8|^VIII\b/i.test(kStr)
-                          ? 'Naik ke Kelas IX'
-                          : /^7|^VII\b/i.test(kStr)
-                            ? 'Naik ke Kelas VIII'
-                            : 'Naik Kelas';
-                      handleFillDefaultKeputusan(naikText);
-                    }}
-                    className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Isi Massal Keputusan</span>
-                  </button>
-                )}
-
-                {templateMassalAktif && (
-                  <button
-                    type="button"
-                    onClick={handleFillEmptySampleCatatan}
-                    className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Sparkles className="w-4 h-4 text-teal-700" />
-                    <span>Isi Contoh Catatan (Kosong)</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleSaveBatch}
-                  disabled={savingBatch}
-                  className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>
-                    {savingBatch
-                      ? 'Menyimpan...'
-                      : batchDirty
-                        ? `Simpan Perubahan (${changedBatchRows.length} Siswa)*`
-                        : 'Simpan Absensi & Catatan'}
-                  </span>
-                </button>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="relative flex-1 max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={batchSearch}
+                  onChange={(e) => setBatchSearch(e.target.value)}
+                  placeholder="Cari nama / NISN siswa..."
+                  className="w-full min-h-[34px] pl-8 pr-3 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
               </div>
-            )}
+              <div
+                className={`w-full sm:w-auto grid ${
+                  catatanEydActive ? 'grid-cols-3' : 'grid-cols-2'
+                } sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl`}
+              >
+                {(
+                  [
+                    {id: 'semua', label: `Semua (${students.length})`},
+                    {id: 'kosong', label: `Kosong (${batchEmptyCount})`},
+                    ...(catatanEydActive
+                      ? [{id: 'eyd' as const, label: `Cek EYD (${batchEydStats.issueSet.size})`}]
+                      : []),
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setBatchFilter(f.id)}
+                    className={`min-h-[30px] px-2.5 sm:px-3 rounded-lg text-[11px] font-semibold text-center whitespace-nowrap cursor-pointer transition-colors ${
+                      batchFilter === f.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
-          {/* Mobile Cards (< md) for Absensi & Catatan */}
-          <div className="md:hidden divide-y divide-slate-200">
-            {students.map((s, idx) => {
+          {batchFilteredStudents.length === 0 ? (
+            <div className="p-6 text-center text-xs sm:text-sm text-slate-500">
+              Tidak ada siswa yang sesuai pencarian atau filter.
+            </div>
+          ) : (
+          <>
+          {/* Mobile & Tablet Cards (< lg) for Absensi & Catatan */}
+          <div className="lg:hidden divide-y divide-slate-200">
+            {batchFilteredStudents.map((s, idx) => {
               const row = batchRows[s.id] || {
                 siswa_id: s.id,
                 sakit: 0,
@@ -2452,6 +2760,14 @@ export function RaporWaliView({
               };
 
               const updateRow = (patch: Partial<BatchCatatanRow>) => {
+                if ('catatan_wali' in patch) {
+                  setBatchUndoMap((old) => {
+                    if (!(s.id in old)) return old;
+                    const next = {...old};
+                    delete next[s.id];
+                    return next;
+                  });
+                }
                 setBatchRows((prev) => ({
                   ...prev,
                   [s.id]: {...row, ...patch},
@@ -2482,10 +2798,14 @@ export function RaporWaliView({
 
                   <div className="grid grid-cols-3 gap-2">
                     <div>
-                      <label className="block text-[10px] font-medium text-slate-600 mb-1">
+                      <label
+                        htmlFor={`absen-sakit-m-${s.id}`}
+                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                      >
                         Sakit
                       </label>
                       <input
+                        id={`absen-sakit-m-${s.id}`}
                         type="number"
                         min={0}
                         max={365}
@@ -2494,15 +2814,18 @@ export function RaporWaliView({
                         onChange={(e) =>
                           updateRow({sakit: Math.max(0, Math.round(Number(e.target.value) || 0))})
                         }
-                        aria-label={`Sakit ${s.nama}`}
                         className="w-full min-h-[38px] px-2 rounded-lg border border-slate-200 text-center text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] font-medium text-slate-600 mb-1">
+                      <label
+                        htmlFor={`absen-izin-m-${s.id}`}
+                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                      >
                         Izin
                       </label>
                       <input
+                        id={`absen-izin-m-${s.id}`}
                         type="number"
                         min={0}
                         max={365}
@@ -2511,15 +2834,18 @@ export function RaporWaliView({
                         onChange={(e) =>
                           updateRow({izin: Math.max(0, Math.round(Number(e.target.value) || 0))})
                         }
-                        aria-label={`Izin ${s.nama}`}
                         className="w-full min-h-[38px] px-2 rounded-lg border border-slate-200 text-center text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] font-medium text-slate-600 mb-1">
+                      <label
+                        htmlFor={`absen-alpha-m-${s.id}`}
+                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                      >
                         Alpha
                       </label>
                       <input
+                        id={`absen-alpha-m-${s.id}`}
                         type="number"
                         min={0}
                         max={365}
@@ -2530,38 +2856,99 @@ export function RaporWaliView({
                             tanpa_keterangan: Math.max(0, Math.round(Number(e.target.value) || 0)),
                           })
                         }
-                        aria-label={`Tanpa keterangan ${s.nama}`}
                         className="w-full min-h-[38px] px-2 rounded-lg border border-slate-200 text-center text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-[10px] font-medium text-slate-600 mb-1">
-                      Catatan Wali Kelas
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label
+                        htmlFor={`catatan-wali-m-${s.id}`}
+                        className="block text-[11px] font-medium text-slate-600"
+                      >
+                        Catatan Wali Kelas
+                      </label>
+                      {!readOnly && row.catatan_wali.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const prevText = row.catatan_wali;
+                            setBatchUndoMap((old) => ({
+                              ...old,
+                              [s.id]: {prev: prevText, label: 'Urungkan reset'},
+                            }));
+                            setBatchRows((prev) => ({
+                              ...prev,
+                              [s.id]: {...row, catatan_wali: ''},
+                            }));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 hover:border-red-300 hover:bg-red-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-red-700 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Reset</span>
+                        </button>
+                      )}
+                    </div>
                     <textarea
-                      rows={2}
+                      id={`catatan-wali-m-${s.id}`}
+                      rows={3}
                       disabled={readOnly}
                       value={row.catatan_wali}
                       onChange={(e) => updateRow({catatan_wali: e.target.value})}
-                      placeholder="Tulis catatan perkembangan siswa..."
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
+                      placeholder="Mis. Pertahankan semangat belajar, kedisiplinan, dan akhlak baik..."
+                      className="w-full min-h-[78px] px-3 py-2 rounded-lg border border-slate-200 text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
+                    />
+                    <EydHint
+                      compact
+                      mode="catatan_wali"
+                      value={row.catatan_wali}
+                      config={effectivePengaturan?.eyd_config}
+                      disabled={readOnly}
+                      onApplyFix={(fixed) => {
+                        setBatchUndoMap((old) => ({
+                          ...old,
+                          [s.id]: {prev: row.catatan_wali, label: 'Urungkan perapian'},
+                        }));
+                        setBatchRows((prev) => ({
+                          ...prev,
+                          [s.id]: {...row, catatan_wali: fixed},
+                        }));
+                      }}
+                      undoValue={batchUndoMap[s.id]?.prev ?? null}
+                      undoLabel={batchUndoMap[s.id]?.label}
+                      onUndo={() => {
+                        const snap = batchUndoMap[s.id];
+                        if (!snap) return;
+                        setBatchRows((prev) => ({
+                          ...prev,
+                          [s.id]: {...row, catatan_wali: snap.prev},
+                        }));
+                        setBatchUndoMap((old) => {
+                          const next = {...old};
+                          delete next[s.id];
+                          return next;
+                        });
+                      }}
                     />
                   </div>
 
                   {(data.pengaturan.semester === 'Genap' || row.keputusan_naik) && (
                     <div>
-                      <label className="block text-[10px] font-medium text-slate-600 mb-1">
+                      <label
+                        htmlFor={`keputusan-m-${s.id}`}
+                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                      >
                         Keputusan Kenaikan / Kelulusan (Semester Genap)
                       </label>
                       <input
+                        id={`keputusan-m-${s.id}`}
                         type="text"
                         disabled={readOnly}
                         value={row.keputusan_naik}
                         onChange={(e) => updateRow({keputusan_naik: e.target.value})}
                         placeholder="Mis. Naik ke Kelas VIII / Lulus dari Satuan Pendidikan"
-                        className="w-full min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
                       />
                     </div>
                   )}
@@ -2570,8 +2957,8 @@ export function RaporWaliView({
             })}
           </div>
 
-          {/* Desktop Table (>= md) */}
-          <div className="hidden md:block overflow-x-auto">
+          {/* Desktop Table (>= lg) */}
+          <div className="hidden lg:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
@@ -2580,7 +2967,7 @@ export function RaporWaliView({
                   <th className="py-2.5 px-1.5 w-16 text-center">Sakit</th>
                   <th className="py-2.5 px-1.5 w-16 text-center">Izin</th>
                   <th className="py-2.5 px-1.5 w-16 text-center">Alpha</th>
-                  <th className="py-2.5 px-3 min-w-[300px] lg:min-w-[380px]">
+                  <th className="py-2.5 px-3 min-w-[360px]">
                     Catatan Wali Kelas
                   </th>
                   {data.pengaturan.semester === 'Genap' && (
@@ -2589,7 +2976,7 @@ export function RaporWaliView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
-                {students.map((s, idx) => {
+                {batchFilteredStudents.map((s, idx) => {
                   const row = batchRows[s.id] || {
                     siswa_id: s.id,
                     sakit: 0,
@@ -2600,6 +2987,14 @@ export function RaporWaliView({
                   };
 
                   const updateRow = (patch: Partial<BatchCatatanRow>) => {
+                    if ('catatan_wali' in patch) {
+                      setBatchUndoMap((old) => {
+                        if (!(s.id in old)) return old;
+                        const next = {...old};
+                        delete next[s.id];
+                        return next;
+                      });
+                    }
                     setBatchRows((prev) => ({
                       ...prev,
                       [s.id]: {...row, ...patch},
@@ -2670,13 +3065,75 @@ export function RaporWaliView({
                         />
                       </td>
                       <td className="py-2 px-3">
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label
+                            htmlFor={`catatan-wali-d-${s.id}`}
+                            className="text-[11px] font-medium text-slate-500"
+                          >
+                            Catatan
+                          </label>
+                          {!readOnly && row.catatan_wali.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const prevText = row.catatan_wali;
+                                setBatchUndoMap((old) => ({
+                                  ...old,
+                                  [s.id]: {prev: prevText, label: 'Urungkan reset'},
+                                }));
+                                setBatchRows((prev) => ({
+                                  ...prev,
+                                  [s.id]: {...row, catatan_wali: ''},
+                                }));
+                              }}
+                              aria-label={`Reset catatan ${s.nama}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 hover:border-red-300 hover:bg-red-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-red-700 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Reset</span>
+                            </button>
+                          )}
+                        </div>
                         <textarea
-                          rows={2}
+                          id={`catatan-wali-d-${s.id}`}
+                          rows={3}
                           disabled={readOnly}
                           value={row.catatan_wali}
                           onChange={(e) => updateRow({catatan_wali: e.target.value})}
-                          placeholder="Tulis catatan perkembangan siswa..."
-                          className="w-full min-w-[280px] lg:min-w-[360px] px-3 py-2 rounded-lg border border-slate-200 text-xs sm:text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
+                          placeholder="Mis. Pertahankan semangat belajar, kedisiplinan, dan akhlak baik..."
+                          className="w-full min-h-[78px] px-3 py-2 rounded-lg border border-slate-200 text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
+                        />
+                        <EydHint
+                          compact
+                          mode="catatan_wali"
+                          value={row.catatan_wali}
+                          config={effectivePengaturan?.eyd_config}
+                          disabled={readOnly}
+                          onApplyFix={(fixed) => {
+                            setBatchUndoMap((old) => ({
+                              ...old,
+                              [s.id]: {prev: row.catatan_wali, label: 'Urungkan perapian'},
+                            }));
+                            setBatchRows((prev) => ({
+                              ...prev,
+                              [s.id]: {...row, catatan_wali: fixed},
+                            }));
+                          }}
+                          undoValue={batchUndoMap[s.id]?.prev ?? null}
+                          undoLabel={batchUndoMap[s.id]?.label}
+                          onUndo={() => {
+                            const snap = batchUndoMap[s.id];
+                            if (!snap) return;
+                            setBatchRows((prev) => ({
+                              ...prev,
+                              [s.id]: {...row, catatan_wali: snap.prev},
+                            }));
+                            setBatchUndoMap((old) => {
+                              const next = {...old};
+                              delete next[s.id];
+                              return next;
+                            });
+                          }}
                         />
                       </td>
                       {data.pengaturan.semester === 'Genap' && (
@@ -2687,6 +3144,7 @@ export function RaporWaliView({
                             value={row.keputusan_naik}
                             onChange={(e) => updateRow({keputusan_naik: e.target.value})}
                             placeholder="Naik Kelas / Lulus..."
+                            aria-label={`Keputusan ${s.nama}`}
                             className="w-full min-w-[180px] min-h-[38px] px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
                           />
                         </td>
@@ -2697,6 +3155,8 @@ export function RaporWaliView({
               </tbody>
             </table>
           </div>
+          </>
+          )}
 
           {!readOnly && students.length > 0 && (
             <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-end gap-2">
@@ -2789,89 +3249,143 @@ export function RaporWaliView({
               </button>
             </div>
 
-            {/* Desktop scrollable student list */}
-            <div className="hidden lg:block max-h-[calc(100vh-260px)] overflow-y-auto divide-y divide-slate-100">
-              {students.map((s, idx) => {
-                const active = s.id === selectedSiswaId;
-                const p = studentProgressMap.get(s.id);
-                const complete =
-                  subTab === 'profil'
-                    ? Boolean(p && p.profilCount === 8)
-                    : Boolean(p && p.hasProgram);
-                return (
+            {/* Desktop search & filter */}
+            <div className="hidden lg:block p-2.5 border-b border-slate-100 space-y-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={sidebarSearch}
+                  onChange={(e) => setSidebarSearch(e.target.value)}
+                  placeholder="Cari nama / NISN..."
+                  className="w-full min-h-[32px] pl-8 pr-2.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    {id: 'semua', label: 'Semua'},
+                    {id: 'belum', label: 'Belum Lengkap'},
+                  ] as const
+                ).map((f) => (
                   <button
-                    key={s.id}
+                    key={f.id}
                     type="button"
-                    onClick={() => handleSelectStudent(s.id)}
-                    className={`w-full px-3.5 py-2.5 text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                      active ? 'bg-teal-50/90' : 'hover:bg-slate-50'
+                    onClick={() => setSidebarFilter(f.id)}
+                    className={`min-h-[26px] rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                      sidebarFilter === f.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div
-                        className={`text-xs sm:text-sm truncate ${
-                          active ? 'font-bold text-teal-900' : 'font-medium text-slate-800'
-                        }`}
-                      >
-                        <span className="text-slate-400 tabular-nums mr-1.5">{idx + 1}.</span>
-                        {s.nama}
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                        {subTab === 'profil' ? (
-                          <span>Profil {p?.profilCount ?? 0}/8</span>
-                        ) : (
-                          <>
-                            <span>{p?.hasProgram ? 'Program OK' : 'Program —'}</span>
-                            <span aria-hidden="true" className="mx-1 text-slate-300">
-                              ·
-                            </span>
-                            <span>Ekskul {p?.ekskulCount ?? 0}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    {complete && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
+                    {f.label}
                   </button>
-                );
-              })}
+                ))}
+              </div>
+            </div>
+
+            {/* Desktop scrollable student list */}
+            <div className="hidden lg:block max-h-[calc(100vh-340px)] overflow-y-auto divide-y divide-slate-100">
+              {sidebarFilteredStudents.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500">
+                  Tidak ada siswa cocok.
+                </div>
+              ) : (
+                sidebarFilteredStudents.map((s) => {
+                  const origIdx = students.findIndex((item) => item.id === s.id);
+                  const active = s.id === selectedSiswaId;
+                  const p = studentProgressMap.get(s.id);
+                  const complete =
+                    subTab === 'profil'
+                      ? Boolean(p && p.profilCount === 8)
+                      : Boolean(p && p.hasProgram);
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => handleSelectStudent(s.id)}
+                      className={`w-full px-3.5 py-2.5 text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                        active ? 'bg-teal-50/90' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div
+                          className={`text-xs sm:text-sm truncate ${
+                            active ? 'font-bold text-teal-900' : 'font-medium text-slate-800'
+                          }`}
+                        >
+                          <span className="text-slate-400 tabular-nums mr-1.5">{origIdx + 1}.</span>
+                          {s.nama}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                          {subTab === 'profil' ? (
+                            <span>Profil {p?.profilCount ?? 0}/8</span>
+                          ) : (
+                            <>
+                              <span>{p?.hasProgram ? 'Program OK' : 'Program —'}</span>
+                              <span aria-hidden="true" className="mx-1 text-slate-300">
+                                ·
+                              </span>
+                              <span>Ekskul {p?.ekskulCount ?? 0}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {complete && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
+                    </button>
+                  );
+                })
+              )}
             </div>
           </aside>
 
           {/* Main Focused Editor */}
           {currentStudent && (
             <div className="lg:col-span-8 xl:col-span-9 space-y-4">
-              {/* Student Action Header */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              {/* Sticky Student Action Header */}
+              <div className="sticky top-16 z-20 bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl p-3.5 sm:p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
                 <div className="min-w-0">
                   <div className="text-xs text-slate-500 tabular-nums">
                     Siswa ke-{selectedIndex + 1} dari {students.length}
                     {currentStudent.nisn ? ` · NISN ${currentStudent.nisn}` : ''}
                     {currentStudent.nis ? ` · NIS ${currentStudent.nis}` : ''}
                   </div>
-                  <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 truncate mt-0.5">
+                  <h2 className="font-display text-base sm:text-xl font-bold text-slate-900 truncate mt-0.5">
                     {currentStudent.nama}
                   </h2>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
+                  {selectedIndex > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectStudent(students[selectedIndex - 1].id)}
+                      title="Siswa sebelumnya"
+                      aria-label="Siswa sebelumnya"
+                      className="hidden sm:inline-flex min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 items-center justify-center shrink-0 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  )}
+
                   {canEditIdentitas && (
                     <button
                       type="button"
                       onClick={() => openIdentitasModal(currentStudent)}
-                      className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <UserCog className="w-4 h-4 text-teal-700" />
-                      <span>Identitas Hal. 1</span>
+                      <span>Identitas</span>
                     </button>
                   )}
 
-                  {!readOnly && (
+                  {canSaveCurrentSubTab && (
                     <>
                       <button
                         type="button"
                         disabled={savingStudent}
                         onClick={() => void handleSaveStudent(false)}
-                        className="flex-1 sm:flex-none min-h-[40px] px-3 sm:px-4 py-2 rounded-xl border border-teal-700 text-teal-800 hover:bg-teal-50 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                        className="flex-1 sm:flex-none min-h-[38px] px-3 sm:px-4 py-1.5 rounded-xl border border-teal-700 text-teal-800 hover:bg-teal-50 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                       >
                         <Save className="w-4 h-4 shrink-0" />
                         <span>
@@ -2882,8 +3396,8 @@ export function RaporWaliView({
                                 ? 'Simpan Profil*'
                                 : 'Simpan Profil'
                               : dirty
-                                ? 'Simpan Program*'
-                                : 'Simpan Program'}
+                                ? `${programEkskulSaveLabel}*`
+                                : programEkskulSaveLabel}
                         </span>
                       </button>
                       {selectedIndex < students.length - 1 && (
@@ -2891,7 +3405,7 @@ export function RaporWaliView({
                           type="button"
                           disabled={savingStudent}
                           onClick={() => void handleSaveStudent(true)}
-                          className="flex-1 sm:flex-none min-h-[40px] px-3 sm:px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                          className="flex-1 sm:flex-none min-h-[38px] px-3 sm:px-4 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                         >
                           <span>Simpan &amp; Lanjut</span>
                           <ChevronRight className="w-4 h-4 shrink-0" />
@@ -3143,14 +3657,24 @@ export function RaporWaliView({
                   <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
                     <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div>
-                        <h3 className="font-display text-base font-bold text-slate-900">
-                          Program Unggulan
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-display text-base font-bold text-slate-900">
+                            Program Unggulan
+                          </h3>
+                          {isProgramReadOnly && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                              <Lock className="w-3 h-3" />
+                              Hanya Baca
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          Terdiri dari 2 baris utama yang wajib diisi: pilihan antara Kitab Kuning atau Tahfizh pada Baris 1, serta KANVAS pada Baris 2.
+                          {isProgramReadOnly
+                            ? 'Diisi oleh guru/mentor program. Hak edit wali kelas diatur di Setting Role & Akses.'
+                            : 'Terdiri dari 2 baris utama yang wajib diisi: pilihan antara Kitab Kuning atau Tahfizh pada Baris 1, serta KANVAS pada Baris 2.'}
                         </p>
                       </div>
-                      {!readOnly && (() => {
+                      {!isProgramReadOnly && (() => {
                         const eydCfg = effectivePengaturan?.eyd_config;
                         if (eydCfg?.aktif === false) return null;
                         const utamaRes =
@@ -3208,7 +3732,7 @@ export function RaporWaliView({
                               <button
                                 key={prog}
                                 type="button"
-                                disabled={readOnly}
+                                disabled={isProgramReadOnly}
                                 onClick={() =>
                                   updateDraft((prev) => ({
                                     ...prev,
@@ -3243,7 +3767,7 @@ export function RaporWaliView({
                               </label>
                               {activeUtamaClassOptions.length > 0 ? (
                                 <select
-                                  disabled={readOnly}
+                                  disabled={isProgramReadOnly}
                                   value={draft.utamaKelas}
                                   onChange={(e) =>
                                     updateDraft((prev) => ({...prev, utamaKelas: e.target.value}))
@@ -3265,7 +3789,7 @@ export function RaporWaliView({
                                 <>
                                   <input
                                     type="text"
-                                    disabled={readOnly}
+                                    disabled={isProgramReadOnly}
                                     value={draft.utamaKelas}
                                     onChange={(e) =>
                                       updateDraft((prev) => ({...prev, utamaKelas: e.target.value}))
@@ -3314,7 +3838,7 @@ export function RaporWaliView({
                                 </div>
                               ) : (
                                 <select
-                                  disabled={readOnly}
+                                  disabled={isProgramReadOnly}
                                   value={draft.utamaPredikat}
                                   onChange={(e) =>
                                     updateDraft((prev) => ({
@@ -3342,7 +3866,7 @@ export function RaporWaliView({
                                 >
                                   Keterangan Capaian <span className="text-red-600">*</span>
                                 </label>
-                                {!readOnly && draft.utamaKeterangan.length > 0 && (
+                                {!isProgramReadOnly && draft.utamaKeterangan.length > 0 && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -3361,7 +3885,7 @@ export function RaporWaliView({
                               <textarea
                                 id="program-utama-ket"
                                 rows={3}
-                                disabled={readOnly}
+                                disabled={isProgramReadOnly}
                                 value={draft.utamaKeterangan}
                                 onChange={(e) => {
                                   clearDescUndo('program:utama');
@@ -3388,7 +3912,7 @@ export function RaporWaliView({
                                 compact
                                 value={draft.utamaKeterangan}
                                 config={effectivePengaturan?.eyd_config}
-                                disabled={readOnly}
+                                disabled={isProgramReadOnly}
                                 forceCheck={descSaveAttempted || Boolean(descBlurred['program:utama'])}
                                 onApplyFix={(fixed) => {
                                   saveDescUndo('program:utama', draft.utamaKeterangan, 'Urungkan perapian');
@@ -3458,12 +3982,11 @@ export function RaporWaliView({
                                     Object.entries(data.kanvas_mentors_by_kelas || {}).find(
                                       ([k]) => k.trim().toLowerCase() === cls.trim().toLowerCase()
                                     )?.[1] || [];
-                                  const disabledForWali = user.role !== 'admin' && mentors.length > 0;
                                   return (
-                                    <option key={cls} value={cls} disabled={disabledForWali}>
+                                    <option key={cls} value={cls}>
                                       {cls}
-                                      {disabledForWali
-                                        ? ` (Dikelola Mentor: ${mentors.join(', ')})`
+                                      {mentors.length > 0
+                                        ? ` (Mentor: ${mentors.join(', ')})`
                                         : ''}
                                     </option>
                                   );
@@ -3619,7 +4142,6 @@ export function RaporWaliView({
 
                   {/* EKSTRAKURIKULER */}
                   {(() => {
-                    const isEkskulReadOnly = readOnly || user.role !== 'admin';
                     const pembinaMap = data?.ekskul_pembina_by_nama || {};
                     const getPembinaNames = (ekNama: string): string[] => {
                       const norm = ekNama.trim().toLowerCase();
@@ -3638,7 +4160,7 @@ export function RaporWaliView({
                               <h3 className="font-display text-base font-bold text-slate-900">
                                 Ekstrakurikuler
                               </h3>
-                              {user.role !== 'admin' && (
+                              {isEkskulReadOnly && (
                                 <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
                                   <Lock className="w-3 h-3" />
                                   Hanya Baca
@@ -3646,8 +4168,8 @@ export function RaporWaliView({
                               )}
                             </div>
                             <p className="text-xs text-slate-500 mt-0.5">
-                              {user.role !== 'admin'
-                                ? 'Keanggotaan dan nilai ekstrakurikuler dikelola oleh Admin dan Pembina Ekstrakurikuler.'
+                              {isEkskulReadOnly
+                                ? 'Dikelola oleh Pembina Ekstrakurikuler. Hak edit wali kelas diatur di Setting Role & Akses.'
                                 : 'Daftar kegiatan ekstrakurikuler yang diikuti siswa (maksimal 10 baris).'}
                             </p>
                           </div>
@@ -3844,7 +4366,7 @@ export function RaporWaliView({
                     );
                   })()}
 
-                  {!readOnly && (
+                  {canSaveCurrentSubTab && (
                     <div
                       className={`bg-white border border-slate-200 rounded-2xl px-4 sm:px-5 py-3.5 grid ${
                         selectedIndex < students.length - 1 ? 'grid-cols-2' : 'grid-cols-1'
@@ -3857,7 +4379,7 @@ export function RaporWaliView({
                         className="w-full sm:w-auto min-h-[40px] px-3 sm:px-4 py-2 rounded-xl border border-teal-700 text-teal-800 hover:bg-teal-50 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                       >
                         <Save className="w-4 h-4 shrink-0" />
-                        <span>{savingStudent ? 'Menyimpan...' : 'Simpan Program'}</span>
+                        <span>{savingStudent ? 'Menyimpan...' : programEkskulSaveLabel}</span>
                       </button>
 
                       {selectedIndex < students.length - 1 && (

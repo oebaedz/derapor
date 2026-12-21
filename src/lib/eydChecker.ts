@@ -1,4 +1,9 @@
-import type {EydConfig, EydCorrectionRule} from '../types';
+import type {
+  EydCatatanWaliConfig,
+  EydCheckMode,
+  EydConfig,
+  EydCorrectionRule,
+} from '../types';
 
 export const DEFAULT_EYD_PREDIKAT_LIST: string[] = [
   'mampu',
@@ -48,6 +53,67 @@ export const DEFAULT_EYD_EXCLUDE_LIST: string[] = [
   "Al-Qur'an",
 ];
 
+export const DEFAULT_EYD_IMPERATIF_LIST: string[] = [
+  'pertahankan',
+  'tingkatkan',
+  'kembangkan',
+  'terus',
+  'tetap',
+  'tetaplah',
+  'biasakan',
+  'jaga',
+  'perbaiki',
+  'perbanyak',
+  'kurangi',
+  'manfaatkan',
+  'optimalkan',
+  'lakukan',
+  'laksanakan',
+  'ikuti',
+  'lanjutkan',
+  'perhatikan',
+  'pelihara',
+  'terapkan',
+  'amalkan',
+  'patuhi',
+  'siapkan',
+  'persiapkan',
+  'hindari',
+  'tunjukkan',
+  'berusaha',
+  'berlatih',
+  'berjuang',
+  'jadilah',
+  'semoga',
+  'selamat',
+  'mari',
+  'ayo',
+  'semangat',
+  'fokus',
+  'disiplin',
+  'tekun',
+  'rajin',
+  'giat',
+  'konsisten',
+  'lebih',
+  'mohon',
+  'diharapkan',
+  'harapan',
+];
+
+export const DEFAULT_EYD_CATATAN_WALI_CONFIG: EydCatatanWaliConfig = {
+  aktif: true,
+  wajib_awalan_aktif: false,
+  awalan_subjek: [],
+  cek_predikat_aktif: true,
+  kata_imperatif: [...DEFAULT_EYD_IMPERATIF_LIST],
+  min_kata_aktif: true,
+  min_kata: 5,
+  wajib_kapital_awal: true,
+  wajib_titik_akhir: true,
+  cek_ejaan_dasar: true,
+};
+
 export const DEFAULT_EYD_CONFIG: EydConfig = {
   aktif: true,
   wajib_awalan_aktif: true,
@@ -61,6 +127,11 @@ export const DEFAULT_EYD_CONFIG: EydConfig = {
   cek_ejaan_dasar: true,
   koreksi_kustom: [],
   exclude_kata: [...DEFAULT_EYD_EXCLUDE_LIST],
+  catatan_wali: {
+    ...DEFAULT_EYD_CATATAN_WALI_CONFIG,
+    awalan_subjek: [],
+    kata_imperatif: [...DEFAULT_EYD_IMPERATIF_LIST],
+  },
 };
 
 // Built-in informal abbreviations, common non-standard KBBI/EYD words, and di- preposition/prefix fixes
@@ -281,6 +352,7 @@ const NUMBERED_NOUN_SKIP_SET = new Set<string>([
 // Common Indonesian words that should be lowercase when appearing mid-sentence
 const COMMON_LOWERCASE_WORDS = new Set<string>([
   ...DEFAULT_EYD_PREDIKAT_LIST.map((w) => w.toLowerCase()),
+  ...DEFAULT_EYD_IMPERATIF_LIST.map((w) => w.toLowerCase()),
   'dalam', 'dengan', 'untuk', 'pada', 'dari', 'dan', 'atau', 'serta', 'yang', 'juga',
   'tetapi', 'namun', 'karena', 'sehingga', 'agar', 'supaya', 'secara', 'lebih', 'terus',
   'tetap', 'selalu', 'sering', 'kadang', 'belum', 'tidak', 'bukan', 'masih', 'akan',
@@ -349,6 +421,60 @@ function dedupeStrings(items: unknown, maxLen: number, maxCount: number): string
   return out;
 }
 
+export function normalizeCatatanWaliConfig(raw?: unknown): EydCatatanWaliConfig {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_EYD_CATATAN_WALI_CONFIG,
+      awalan_subjek: [],
+      kata_imperatif: [...DEFAULT_EYD_IMPERATIF_LIST],
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  const hasAwalan = Object.prototype.hasOwnProperty.call(obj, 'awalan_subjek');
+  const hasImperatif = Object.prototype.hasOwnProperty.call(obj, 'kata_imperatif');
+  const rawMinKata = Number(obj.min_kata);
+  const minKata =
+    Number.isFinite(rawMinKata) && rawMinKata >= 1
+      ? Math.min(50, Math.round(rawMinKata))
+      : DEFAULT_EYD_CATATAN_WALI_CONFIG.min_kata;
+
+  return {
+    aktif:
+      typeof obj.aktif === 'boolean'
+        ? obj.aktif
+        : DEFAULT_EYD_CATATAN_WALI_CONFIG.aktif,
+    wajib_awalan_aktif:
+      typeof obj.wajib_awalan_aktif === 'boolean'
+        ? obj.wajib_awalan_aktif
+        : DEFAULT_EYD_CATATAN_WALI_CONFIG.wajib_awalan_aktif,
+    awalan_subjek: hasAwalan ? dedupeStrings(obj.awalan_subjek, 40, 30) : [],
+    cek_predikat_aktif:
+      typeof obj.cek_predikat_aktif === 'boolean'
+        ? obj.cek_predikat_aktif
+        : DEFAULT_EYD_CATATAN_WALI_CONFIG.cek_predikat_aktif,
+    kata_imperatif: hasImperatif
+      ? dedupeStrings(obj.kata_imperatif, 40, 120)
+      : [...DEFAULT_EYD_IMPERATIF_LIST],
+    min_kata_aktif:
+      typeof obj.min_kata_aktif === 'boolean'
+        ? obj.min_kata_aktif
+        : DEFAULT_EYD_CATATAN_WALI_CONFIG.min_kata_aktif,
+    min_kata: minKata,
+    wajib_kapital_awal:
+      typeof obj.wajib_kapital_awal === 'boolean'
+        ? obj.wajib_kapital_awal
+        : DEFAULT_EYD_CATATAN_WALI_CONFIG.wajib_kapital_awal,
+    wajib_titik_akhir:
+      typeof obj.wajib_titik_akhir === 'boolean'
+        ? obj.wajib_titik_akhir
+        : DEFAULT_EYD_CATATAN_WALI_CONFIG.wajib_titik_akhir,
+    cek_ejaan_dasar:
+      typeof obj.cek_ejaan_dasar === 'boolean'
+        ? obj.cek_ejaan_dasar
+        : DEFAULT_EYD_CATATAN_WALI_CONFIG.cek_ejaan_dasar,
+  };
+}
+
 export function normalizeEydConfig(raw?: unknown): EydConfig {
   if (!raw || typeof raw !== 'object') {
     return {
@@ -357,6 +483,7 @@ export function normalizeEydConfig(raw?: unknown): EydConfig {
       kata_kerja_predikat: [...DEFAULT_EYD_CONFIG.kata_kerja_predikat],
       koreksi_kustom: [],
       exclude_kata: [...DEFAULT_EYD_CONFIG.exclude_kata],
+      catatan_wali: normalizeCatatanWaliConfig(undefined),
     };
   }
   const obj = raw as Record<string, unknown>;
@@ -428,6 +555,31 @@ export function normalizeEydConfig(raw?: unknown): EydConfig {
         : DEFAULT_EYD_CONFIG.cek_ejaan_dasar,
     koreksi_kustom: koreksiKustom,
     exclude_kata: excludeKata,
+    catatan_wali: normalizeCatatanWaliConfig(obj.catatan_wali),
+  };
+}
+
+export function getEffectiveEydConfig(
+  rawConfig?: EydConfig,
+  mode: EydCheckMode = 'capaian'
+): EydConfig {
+  const base = rawConfig ? normalizeEydConfig(rawConfig) : normalizeEydConfig(undefined);
+  if (mode !== 'catatan_wali') return base;
+  const cw = normalizeCatatanWaliConfig(base.catatan_wali);
+  return {
+    aktif: base.aktif && cw.aktif,
+    wajib_awalan_aktif: cw.wajib_awalan_aktif,
+    awalan_subjek: cw.awalan_subjek,
+    cek_predikat_aktif: cw.cek_predikat_aktif,
+    kata_kerja_predikat: cw.kata_imperatif,
+    min_kata_aktif: cw.min_kata_aktif,
+    min_kata: cw.min_kata,
+    wajib_kapital_awal: cw.wajib_kapital_awal,
+    wajib_titik_akhir: cw.wajib_titik_akhir,
+    cek_ejaan_dasar: cw.cek_ejaan_dasar,
+    koreksi_kustom: base.koreksi_kustom,
+    exclude_kata: base.exclude_kata,
+    catatan_wali: cw,
   };
 }
 
@@ -504,8 +656,12 @@ function unmaskExcludedTerms(masked: string, tokens: Map<string, string>): strin
   return out;
 }
 
-export function checkEydText(rawText: string, rawConfig?: EydConfig): EydCheckResult {
-  const config = rawConfig ? normalizeEydConfig(rawConfig) : DEFAULT_EYD_CONFIG;
+export function checkEydText(
+  rawText: string,
+  rawConfig?: EydConfig,
+  mode: EydCheckMode = 'capaian'
+): EydCheckResult {
+  const config = getEffectiveEydConfig(rawConfig, mode);
   if (!config.aktif || !rawText || rawText.trim().length === 0) {
     return {issues: [], fixedText: rawText, canAutoFix: false};
   }
@@ -744,16 +900,19 @@ export function checkEydText(rawText: string, rawConfig?: EydConfig): EydCheckRe
     }
   }
 
-  // 6. Ending period check
+  // 6. Ending punctuation check
   if (config.wajib_titik_akhir && finalText.length > 0) {
     if (!/[.!?]$/.test(finalText)) {
       issues.push({
         code: 'ending_period',
-        message: 'Akhiri kalimat dengan tanda titik (.).',
+        message:
+          mode === 'catatan_wali'
+            ? 'Akhiri catatan dengan tanda baca (. atau !).'
+            : 'Akhiri kalimat dengan tanda titik (.).',
         fixable: true,
       });
       finalText = `${finalText}.`;
-    } else if (/!$/.test(finalText)) {
+    } else if (mode !== 'catatan_wali' && /!$/.test(finalText)) {
       issues.push({
         code: 'ending_period',
         message: 'Hindari tanda seru (!) pada deskripsi rapor.',
@@ -763,14 +922,13 @@ export function checkEydText(rawText: string, rawConfig?: EydConfig): EydCheckRe
     }
   }
 
-  // 7. Predicate / verb heuristic (lightweight SPO check)
+  // 7. Predicate / imperative verb heuristic
   const words = originalTrimmed
     .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
     .split(/\s+/)
     .filter(Boolean);
 
   if (config.cek_predikat_aktif && config.kata_kerja_predikat.length > 0 && words.length >= 2) {
-    // Exclude leading subject word when looking for a predicate verb
     const normalizedPredSet = new Set(config.kata_kerja_predikat.map((w) => w.toLowerCase()));
     const lowerTextWords = words.map((w) => w.toLowerCase());
     const hasPrefixMatch = config.awalan_subjek.find((prefix) => {
@@ -784,7 +942,9 @@ export function checkEydText(rawText: string, rawConfig?: EydConfig): EydCheckRe
       issues.push({
         code: 'predicate',
         message:
-          'Kalimat belum memuat kata kerja/predikat capaian (mis. mampu, menunjukkan, aktif, memahami).',
+          mode === 'catatan_wali'
+            ? 'Catatan belum memuat kata perintah/saran/motivasi (mis. pertahankan, tingkatkan, biasakan, tetap, semoga).'
+            : 'Kalimat belum memuat kata kerja/predikat capaian (mis. mampu, menunjukkan, aktif, memahami).',
         fixable: false,
       });
     }
@@ -794,7 +954,10 @@ export function checkEydText(rawText: string, rawConfig?: EydConfig): EydCheckRe
   if (config.min_kata_aktif && words.length < config.min_kata) {
     issues.push({
       code: 'min_words',
-      message: `Deskripsi terlalu singkat (${words.length}/${config.min_kata} kata). Lengkapi agar membentuk kalimat utuh (SPO).`,
+      message:
+        mode === 'catatan_wali'
+          ? `Catatan terlalu singkat (${words.length}/${config.min_kata} kata). Lengkapi agar pesan lebih bermakna.`
+          : `Deskripsi terlalu singkat (${words.length}/${config.min_kata} kata). Lengkapi agar membentuk kalimat utuh (SPO).`,
       fixable: false,
     });
   }

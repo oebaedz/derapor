@@ -627,7 +627,9 @@ export default function App() {
     const hasAnyRaporPerm =
       hasPermission(user, pengaturan, 'rapor.isi_non_mapel') ||
       hasPermission(user, pengaturan, 'rapor.cetak') ||
-      hasPermission(user, pengaturan, 'rapor.edit_identitas');
+      hasPermission(user, pengaturan, 'rapor.edit_identitas') ||
+      hasPermission(user, pengaturan, 'rapor.edit_program_wali') ||
+      hasPermission(user, pengaturan, 'rapor.edit_ekskul_wali');
     const canSeeRapor =
       user.role === 'admin' ||
       (Boolean(pengaturan?.menu_rapor_aktif) &&
@@ -790,7 +792,9 @@ export default function App() {
   const hasAnyRaporPerm =
     hasPermission(user, pengaturan, 'rapor.isi_non_mapel') ||
     hasPermission(user, pengaturan, 'rapor.cetak') ||
-    hasPermission(user, pengaturan, 'rapor.edit_identitas');
+    hasPermission(user, pengaturan, 'rapor.edit_identitas') ||
+    hasPermission(user, pengaturan, 'rapor.edit_program_wali') ||
+    hasPermission(user, pengaturan, 'rapor.edit_ekskul_wali');
   const canSeeRaporMenu =
     user.role === 'admin' ||
     (Boolean(pengaturan.menu_rapor_aktif) &&
