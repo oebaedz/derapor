@@ -807,3 +807,12 @@ export function checkEydText(rawText: string, rawConfig?: EydConfig): EydCheckRe
     canAutoFix,
   };
 }
+
+export function countEydWords(rawText: string): number {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return 0;
+  return trimmed
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean).length;
+}

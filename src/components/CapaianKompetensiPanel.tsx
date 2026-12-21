@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache, invalidateApiCache} from '../lib/api';
+import {checkEydText} from '../lib/eydChecker';
 import type {
   CapaianMapelResponse,
   RaporCapaianMapelItem,
@@ -134,7 +135,12 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
   const dirtyRef = useRef(false);
   const [savingCapaian, setSavingCapaian] = useState(false);
   const [search, setSearch] = useState('');
-  const [filterMode, setFilterMode] = useState<'semua' | 'kosong'>('semua');
+  const [filterMode, setFilterMode] = useState<'semua' | 'kosong' | 'eyd'>('semua');
+  const [undoSnapshots, setUndoSnapshots] = useState<
+    Record<string, {draft: StudentCapaianDraft; label: string}>
+  >({});
+  const [saveAttempted, setSaveAttempted] = useState(false);
+  const [blurredRows, setBlurredRows] = useState<Record<string, boolean>>({});
 
   const savedCapaianBySiswa = useMemo(() => {
     const map = new Map<string, RaporCapaianMapelItem>();
@@ -280,6 +286,27 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
     });
   }, [data, tpList.length, filledCount, students.length, onSummaryChange]);
 
+  const eydStats = useMemo(() => {
+    const eydConfig = data?.pengaturan?.eyd_config;
+    const issueSet = new Set<string>();
+    const fixableList: Array<{siswa_id: string; fixedText: string}> = [];
+    if (eydConfig?.aktif === false) {
+      return {issueSet, fixableList};
+    }
+    for (const s of students) {
+      const desc = drafts[s.siswa_id]?.deskripsi_capaian || '';
+      if (!desc.trim()) continue;
+      const res = checkEydText(desc, eydConfig);
+      if (res.issues.length > 0) {
+        issueSet.add(s.siswa_id);
+        if (res.canAutoFix) {
+          fixableList.push({siswa_id: s.siswa_id, fixedText: res.fixedText});
+        }
+      }
+    }
+    return {issueSet, fixableList};
+  }, [students, drafts, data?.pengaturan?.eyd_config]);
+
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
     return students.filter((s) => {
@@ -289,10 +316,12 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
       if (filterMode === 'kosong') {
         const d = drafts[s.siswa_id];
         if (d && d.deskripsi_capaian.trim().length > 0) return false;
+      } else if (filterMode === 'eyd') {
+        if (!eydStats.issueSet.has(s.siswa_id)) return false;
       }
       return true;
     });
-  }, [students, search, filterMode, drafts]);
+  }, [students, search, filterMode, drafts, eydStats.issueSet]);
 
   const handleAddTp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -490,8 +519,18 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
     setDirty(true);
   };
 
+  const clearUndoForRow = (siswaId: string) => {
+    setUndoSnapshots((prev) => {
+      if (!(siswaId in prev)) return prev;
+      const next = {...prev};
+      delete next[siswaId];
+      return next;
+    });
+  };
+
   const handleManualDeskripsiChange = (siswaId: string, value: string) => {
     if (!canEdit) return;
+    clearUndoForRow(siswaId);
     setDrafts((prev) => {
       const current = prev[siswaId] || {
         siswa_id: siswaId,
@@ -513,8 +552,44 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
     setDirty(true);
   };
 
+  const handleApplyEydFixRow = (siswaId: string, fixedText: string) => {
+    if (!canEdit) return;
+    const prevDraft = drafts[siswaId];
+    if (prevDraft) {
+      setUndoSnapshots((prev) => ({
+        ...prev,
+        [siswaId]: {draft: prevDraft, label: 'Urungkan perapian'},
+      }));
+    }
+    setDrafts((prev) => {
+      const current = prev[siswaId] || {
+        siswa_id: siswaId,
+        tp_tercapai_ids: [],
+        tp_bimbingan_ids: [],
+        deskripsi_capaian: '',
+      };
+      return {
+        ...prev,
+        [siswaId]: {...current, deskripsi_capaian: fixedText},
+      };
+    });
+    setDirty(true);
+  };
+
   const handleResetDeskripsiRow = (siswaId: string) => {
     if (!canEdit) return;
+    const prevDraft = drafts[siswaId];
+    if (
+      prevDraft &&
+      (prevDraft.deskripsi_capaian.length > 0 ||
+        prevDraft.tp_tercapai_ids.length > 0 ||
+        prevDraft.tp_bimbingan_ids.length > 0)
+    ) {
+      setUndoSnapshots((prev) => ({
+        ...prev,
+        [siswaId]: {draft: prevDraft, label: 'Urungkan reset'},
+      }));
+    }
     setDrafts((prev) => ({
       ...prev,
       [siswaId]: {
@@ -525,6 +600,45 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
       },
     }));
     setDirty(true);
+  };
+
+  const handleUndoRow = (siswaId: string) => {
+    if (!canEdit) return;
+    const snap = undoSnapshots[siswaId];
+    if (!snap) return;
+    setDrafts((prev) => ({
+      ...prev,
+      [siswaId]: snap.draft,
+    }));
+    clearUndoForRow(siswaId);
+    setDirty(true);
+  };
+
+  const handleBatchFixEyd = () => {
+    if (!canEdit || eydStats.fixableList.length === 0) return;
+    const fixMap = new Map(eydStats.fixableList.map((f) => [f.siswa_id, f.fixedText]));
+    setUndoSnapshots((prev) => {
+      const next = {...prev};
+      for (const f of eydStats.fixableList) {
+        const cur = drafts[f.siswa_id];
+        if (cur) {
+          next[f.siswa_id] = {draft: cur, label: 'Urungkan perapian'};
+        }
+      }
+      return next;
+    });
+    setDrafts((prev) => {
+      const next = {...prev};
+      for (const [sid, fixed] of fixMap.entries()) {
+        const cur = next[sid];
+        if (cur) {
+          next[sid] = {...cur, deskripsi_capaian: fixed};
+        }
+      }
+      return next;
+    });
+    setDirty(true);
+    toast.success(`EYD dirapikan untuk ${eydStats.fixableList.length} siswa. Anda masih bisa mengurungkan per baris.`);
   };
 
   const handleRegenerateSingleRow = (siswaId: string) => {
@@ -597,6 +711,7 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
 
   const handleSaveCapaian = async () => {
     if (!canEdit) return;
+    setSaveAttempted(true);
     if (saveableCapaianRows.length === 0) {
       if (changedCapaianRows.length > 0) {
         toast.error('Isi minimal satu deskripsi capaian kompetensi sebelum menyimpan.');
@@ -924,17 +1039,31 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
       </section>
 
       {/* BAGIAN 2: CAPAIAN KOMPETENSI PER SISWA */}
-      <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 space-y-3">
+      <section className="bg-white border border-slate-200 rounded-2xl">
+        <div className="sticky top-16 z-20 bg-white/95 backdrop-blur-md rounded-t-2xl px-4 sm:px-5 py-3.5 border-b border-slate-200 shadow-xs space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
                 Capaian Kompetensi per Siswa
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                Terisi {filledCount}/{students.length} siswa · Pilih TP{' '}
-                <span className="text-emerald-700 font-medium">Baik</span> /{' '}
-                <span className="text-amber-700 font-medium">Bimbingan</span> atau sesuaikan deskripsi langsung.
+                Terisi {filledCount}/{students.length} siswa
+                {eydStats.issueSet.size > 0 && (
+                  <>
+                    {' · '}
+                    <span className="font-medium text-amber-700">
+                      {eydStats.issueSet.size} perlu cek EYD
+                    </span>
+                  </>
+                )}
+                {skippedIncompleteCount > 0 && (
+                  <>
+                    {' · '}
+                    <span className="font-medium text-amber-700">
+                      {skippedIncompleteCount} kosong dilewati saat simpan
+                    </span>
+                  </>
+                )}
               </p>
             </div>
 
@@ -944,18 +1073,29 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
                   <button
                     type="button"
                     onClick={handleBulkApplyTemplateToEmpty}
-                    className="w-full sm:w-auto min-h-[42px] sm:min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Sparkles className="w-4 h-4 text-teal-700" />
-                    <span>Susun Otomatis (Siswa Kosong)</span>
+                    <span>Susun Otomatis</span>
+                  </button>
+                )}
+
+                {eydStats.fixableList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBatchFixEyd}
+                    className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-amber-600" />
+                    <span>Rapikan EYD ({eydStats.fixableList.length})</span>
                   </button>
                 )}
 
                 <button
                   type="button"
-                  disabled={savingCapaian}
+                  disabled={savingCapaian || saveableCapaianRows.length === 0}
                   onClick={() => void handleSaveCapaian()}
-                  className="w-full sm:w-auto min-h-[42px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {savingCapaian ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -965,9 +1105,9 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
                   <span>
                     {savingCapaian
                       ? 'Menyimpan...'
-                      : dirty
-                        ? `Simpan Perubahan (${changedCapaianRows.length} Siswa)*`
-                        : 'Simpan Capaian Kompetensi'}
+                      : saveableCapaianRows.length > 0
+                        ? `Simpan (${saveableCapaianRows.length} Siswa)*`
+                        : 'Simpan Capaian'}
                   </span>
                 </button>
               </div>
@@ -986,18 +1126,19 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
               />
             </div>
 
-            <div className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+            <div className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
               {(
                 [
                   {id: 'semua', label: `Semua (${students.length})`},
-                  {id: 'kosong', label: `Belum Diisi (${Math.max(0, students.length - filledCount)})`},
+                  {id: 'kosong', label: `Kosong (${Math.max(0, students.length - filledCount)})`},
+                  {id: 'eyd', label: `Cek EYD (${eydStats.issueSet.size})`},
                 ] as const
               ).map((f) => (
                 <button
                   key={f.id}
                   type="button"
                   onClick={() => setFilterMode(f.id)}
-                  className={`min-h-[34px] sm:min-h-[32px] px-3 rounded-lg text-xs font-semibold text-center whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`min-h-[34px] sm:min-h-[32px] px-2.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold text-center whitespace-nowrap cursor-pointer transition-colors ${
                     filterMode === f.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1163,24 +1304,47 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
 
                   {/* Final Narrative Textarea */}
                   <div>
+                    <label
+                      htmlFor={`capaian-desc-${s.siswa_id}`}
+                      className="block text-xs font-medium text-slate-600 mb-1"
+                    >
+                      Deskripsi Capaian {canEdit && <span className="text-red-600">*</span>}
+                    </label>
                     <textarea
+                      id={`capaian-desc-${s.siswa_id}`}
                       rows={3}
                       disabled={!canEdit}
                       required
                       value={row.deskripsi_capaian}
                       onChange={(e) => handleManualDeskripsiChange(s.siswa_id, e.target.value)}
+                      onBlur={() =>
+                        setBlurredRows((prev) => ({...prev, [s.siswa_id]: true}))
+                      }
                       placeholder="Deskripsi capaian wajib diisi (mis. Siswa menunjukkan penguasaan yang baik dalam ...)"
                       className={`w-full min-h-[82px] px-3 py-2 rounded-xl border text-xs sm:text-sm text-slate-800 leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:bg-slate-100 ${
                         canEdit && row.deskripsi_capaian.trim().length === 0
-                          ? 'border-amber-300 bg-amber-50/20'
+                          ? saveAttempted || blurredRows[s.siswa_id]
+                            ? 'border-red-400 bg-red-50/30'
+                            : 'border-amber-300 bg-amber-50/20'
                           : 'border-slate-200'
                       }`}
                     />
+                    {canEdit &&
+                      row.deskripsi_capaian.trim().length === 0 &&
+                      Boolean(savedCapaianBySiswa.get(s.siswa_id)?.deskripsi_capaian?.trim()) && (
+                        <p className="mt-1 text-[11px] text-amber-800">
+                          Deskripsi sebelumnya belum terhapus di server karena kolom ini wajib diisi. Isi teks baru atau klik Urungkan untuk mengembalikan.
+                        </p>
+                      )}
                     <EydHint
                       value={row.deskripsi_capaian}
                       config={data?.pengaturan?.eyd_config}
                       disabled={!canEdit}
-                      onApplyFix={(fixed) => handleManualDeskripsiChange(s.siswa_id, fixed)}
+                      forceCheck={saveAttempted || Boolean(blurredRows[s.siswa_id])}
+                      onApplyFix={(fixed) => handleApplyEydFixRow(s.siswa_id, fixed)}
+                      undoValue={undoSnapshots[s.siswa_id]?.draft.deskripsi_capaian ?? null}
+                      undoLabel={undoSnapshots[s.siswa_id]?.label}
+                      onUndo={() => handleUndoRow(s.siswa_id)}
                     />
                   </div>
                 </div>

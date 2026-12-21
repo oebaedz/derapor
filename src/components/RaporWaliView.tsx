@@ -30,6 +30,7 @@ import {
 import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {formatTanggalIndo, toDateInputValue} from '../lib/dateFormat';
+import {checkEydText} from '../lib/eydChecker';
 import {hasPermission} from '../lib/permissions';
 import {readNavViewState, readViewState, writeViewState} from '../lib/viewStateCache';
 import type {
@@ -309,6 +310,9 @@ export function RaporWaliView({
   const [draft, setDraft] = useState<StudentDraft>(() => buildStudentDraft('', null));
   const [dirty, setDirty] = useState(false);
   const [savingStudent, setSavingStudent] = useState(false);
+  const [descUndoMap, setDescUndoMap] = useState<Record<string, {prev: string; label: string}>>({});
+  const [descBlurred, setDescBlurred] = useState<Record<string, boolean>>({});
+  const [descSaveAttempted, setDescSaveAttempted] = useState(false);
 
   const [batchRows, setBatchRows] = useState<Record<string, BatchCatatanRow>>({});
   const [savingBatch, setSavingBatch] = useState(false);
@@ -557,6 +561,9 @@ export function RaporWaliView({
     if (!selectedSiswaId || !data) return;
     setDraft(buildStudentDraft(selectedSiswaId, data));
     setDirty(false);
+    setDescUndoMap({});
+    setDescBlurred({});
+    setDescSaveAttempted(false);
   }, [selectedSiswaId, data]);
 
   const students = data?.students || [];
@@ -829,8 +836,22 @@ export function RaporWaliView({
     }));
   };
 
+  const saveDescUndo = (key: string, prev: string, label: string) => {
+    setDescUndoMap((old) => ({...old, [key]: {prev, label}}));
+  };
+
+  const clearDescUndo = (key: string) => {
+    setDescUndoMap((old) => {
+      if (!(key in old)) return old;
+      const next = {...old};
+      delete next[key];
+      return next;
+    });
+  };
+
   const handleSaveStudent = async (advanceNext = false): Promise<boolean> => {
     if (!currentStudent || readOnly || subTab === 'absensi_catatan') return false;
+    setDescSaveAttempted(true);
 
     if (subTab === 'profil') {
       const missingProfilDesc = draft.profil.find(
@@ -2893,26 +2914,76 @@ export function RaporWaliView({
                         Lengkap {filledProfilInDraft}/8 dimensi profil lulusan · Predikat dan deskripsi capaian wajib diisi.
                       </p>
                     </div>
-                    {!readOnly && templateMassalAktif && (
-                      <button
-                        type="button"
-                        onClick={() => applyAllProfilTemplate(false)}
-                        className="w-full sm:w-auto min-h-[38px] sm:min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 text-teal-700" />
-                        <span>Isi Template Kosong (BSH)</span>
-                      </button>
-                    )}
+                    {!readOnly && (() => {
+                      const eydCfg = effectivePengaturan?.eyd_config;
+                      const fixableProfil =
+                        eydCfg?.aktif === false
+                          ? []
+                          : draft.profil
+                              .filter((r) => r.deskripsi.trim().length > 0)
+                              .map((r) => ({kode: r.dimensi_kode, res: checkEydText(r.deskripsi, eydCfg)}))
+                              .filter((x) => x.res.canAutoFix);
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
+                          {fixableProfil.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDescUndoMap((old) => {
+                                  const next = {...old};
+                                  for (const item of fixableProfil) {
+                                    const cur = draft.profil.find((p) => p.dimensi_kode === item.kode);
+                                    if (cur) {
+                                      next[`profil:${item.kode}`] = {
+                                        prev: cur.deskripsi,
+                                        label: 'Urungkan perapian',
+                                      };
+                                    }
+                                  }
+                                  return next;
+                                });
+                                const fixMap = new Map(fixableProfil.map((i) => [i.kode, i.res.fixedText]));
+                                updateDraft((prev) => ({
+                                  ...prev,
+                                  profil: prev.profil.map((r) =>
+                                    fixMap.has(r.dimensi_kode)
+                                      ? {...r, deskripsi: fixMap.get(r.dimensi_kode)!}
+                                      : r
+                                  ),
+                                }));
+                                toast.success(`EYD dirapikan untuk ${fixableProfil.length} dimensi.`);
+                              }}
+                              className="w-full sm:w-auto min-h-[38px] sm:min-h-[36px] px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-950 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                              <span>Rapikan EYD ({fixableProfil.length})</span>
+                            </button>
+                          )}
+                          {templateMassalAktif && (
+                            <button
+                              type="button"
+                              onClick={() => applyAllProfilTemplate(false)}
+                              className="w-full sm:w-auto min-h-[38px] sm:min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Sparkles className="w-3.5 h-3.5 text-teal-700" />
+                              <span>Isi Template Kosong (BSH)</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="divide-y divide-slate-100">
                     {DIMENSI_PROFIL_LULUSAN.map((meta) => {
+                      const undoKey = `profil:${meta.kode}`;
                       const row = draft.profil.find((p) => p.dimensi_kode === meta.kode) || {
                         dimensi_kode: meta.kode,
                         predikat: '',
                         deskripsi: '',
                       };
                       const updateProfilRow = (patch: Partial<ProfilFormRow>) => {
+                        if ('deskripsi' in patch) clearDescUndo(undoKey);
                         updateDraft((prev) => ({
                           ...prev,
                           profil: prev.profil.map((r) =>
@@ -2924,12 +2995,15 @@ export function RaporWaliView({
                       return (
                         <div key={meta.kode} className="p-4 sm:px-5 space-y-2.5">
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div className="text-sm font-semibold text-slate-900">
+                            <label
+                              htmlFor={`profil-desc-${meta.kode}`}
+                              className="text-sm font-semibold text-slate-900 cursor-pointer"
+                            >
                               <span className="text-slate-400 tabular-nums mr-1.5">
                                 {meta.kode}.
                               </span>
                               {meta.nama}
-                            </div>
+                            </label>
 
                             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto shrink-0">
                               <select
@@ -2961,7 +3035,15 @@ export function RaporWaliView({
                               {!readOnly && row.deskripsi.length > 0 && (
                                 <button
                                   type="button"
-                                  onClick={() => updateProfilRow({deskripsi: ''})}
+                                  onClick={() => {
+                                    saveDescUndo(undoKey, row.deskripsi, 'Urungkan reset');
+                                    updateDraft((prev) => ({
+                                      ...prev,
+                                      profil: prev.profil.map((r) =>
+                                        r.dimensi_kode === meta.kode ? {...r, deskripsi: ''} : r
+                                      ),
+                                    }));
+                                  }}
                                   title="Kosongkan deskripsi dimensi ini"
                                   aria-label={`Reset deskripsi ${meta.nama}`}
                                   className="min-h-[38px] sm:min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:border-red-300 hover:bg-red-50 text-xs font-medium text-slate-600 hover:text-red-700 inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
@@ -2974,15 +3056,21 @@ export function RaporWaliView({
                           </div>
 
                           <textarea
+                            id={`profil-desc-${meta.kode}`}
                             rows={3}
                             disabled={readOnly}
                             required={Boolean(row.predikat.trim())}
                             value={row.deskripsi}
                             onChange={(e) => updateProfilRow({deskripsi: e.target.value})}
+                            onBlur={() =>
+                              setDescBlurred((old) => ({...old, [undoKey]: true}))
+                            }
                             placeholder={`Capaian / deskripsi perkembangan ${meta.nama.toLowerCase()} (wajib diisi)...`}
                             className={`w-full min-h-[82px] px-3 py-2 rounded-xl border text-xs sm:text-sm text-slate-800 leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
                               row.predikat.trim() && !row.deskripsi.trim()
-                                ? 'border-red-400 bg-red-50/40'
+                                ? descSaveAttempted || descBlurred[undoKey]
+                                  ? 'border-red-400 bg-red-50/40'
+                                  : 'border-amber-300 bg-amber-50/25'
                                 : 'border-slate-200'
                             }`}
                           />
@@ -2990,7 +3078,29 @@ export function RaporWaliView({
                             value={row.deskripsi}
                             config={effectivePengaturan?.eyd_config}
                             disabled={readOnly}
-                            onApplyFix={(fixed) => updateProfilRow({deskripsi: fixed})}
+                            forceCheck={descSaveAttempted || Boolean(descBlurred[undoKey])}
+                            onApplyFix={(fixed) => {
+                              saveDescUndo(undoKey, row.deskripsi, 'Urungkan perapian');
+                              updateDraft((prev) => ({
+                                ...prev,
+                                profil: prev.profil.map((r) =>
+                                  r.dimensi_kode === meta.kode ? {...r, deskripsi: fixed} : r
+                                ),
+                              }));
+                            }}
+                            undoValue={descUndoMap[undoKey]?.prev ?? null}
+                            undoLabel={descUndoMap[undoKey]?.label}
+                            onUndo={() => {
+                              const snap = descUndoMap[undoKey];
+                              if (!snap) return;
+                              updateDraft((prev) => ({
+                                ...prev,
+                                profil: prev.profil.map((r) =>
+                                  r.dimensi_kode === meta.kode ? {...r, deskripsi: snap.prev} : r
+                                ),
+                              }));
+                              clearDescUndo(undoKey);
+                            }}
                           />
                         </div>
                       );
@@ -3031,13 +3141,57 @@ export function RaporWaliView({
                 <div className="space-y-4">
                   {/* PROGRAM UNGGULAN */}
                   <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200">
-                      <h3 className="font-display text-base font-bold text-slate-900">
-                        Program Unggulan
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Terdiri dari 2 baris utama yang wajib diisi: pilihan antara Kitab Kuning atau Tahfizh pada Baris 1, serta KANVAS pada Baris 2.
-                      </p>
+                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div>
+                        <h3 className="font-display text-base font-bold text-slate-900">
+                          Program Unggulan
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Terdiri dari 2 baris utama yang wajib diisi: pilihan antara Kitab Kuning atau Tahfizh pada Baris 1, serta KANVAS pada Baris 2.
+                        </p>
+                      </div>
+                      {!readOnly && (() => {
+                        const eydCfg = effectivePengaturan?.eyd_config;
+                        if (eydCfg?.aktif === false) return null;
+                        const utamaRes =
+                          draft.utamaProgram && draft.utamaKeterangan.trim()
+                            ? checkEydText(draft.utamaKeterangan, eydCfg)
+                            : null;
+                        const kanvasRes =
+                          !isKanvasLockedByMentor && draft.kanvasKeterangan.trim()
+                            ? checkEydText(draft.kanvasKeterangan, eydCfg)
+                            : null;
+                        const count =
+                          (utamaRes?.canAutoFix ? 1 : 0) + (kanvasRes?.canAutoFix ? 1 : 0);
+                        if (count === 0) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (utamaRes?.canAutoFix) {
+                                saveDescUndo('program:utama', draft.utamaKeterangan, 'Urungkan perapian');
+                              }
+                              if (kanvasRes?.canAutoFix) {
+                                saveDescUndo('program:kanvas', draft.kanvasKeterangan, 'Urungkan perapian');
+                              }
+                              updateDraft((prev) => ({
+                                ...prev,
+                                utamaKeterangan: utamaRes?.canAutoFix
+                                  ? utamaRes.fixedText
+                                  : prev.utamaKeterangan,
+                                kanvasKeterangan: kanvasRes?.canAutoFix
+                                  ? kanvasRes.fixedText
+                                  : prev.kanvasKeterangan,
+                              }));
+                              toast.success(`EYD dirapikan untuk ${count} deskripsi program.`);
+                            }}
+                            className="w-full sm:w-auto min-h-[38px] sm:min-h-[36px] px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-950 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Rapikan EYD ({count})</span>
+                          </button>
+                        );
+                      })()}
                     </div>
 
                     <div className="divide-y divide-slate-100">
@@ -3181,51 +3335,73 @@ export function RaporWaliView({
                             </div>
 
                             <div className="sm:col-span-12">
-                              <label className="block text-xs font-medium text-slate-600 mb-1">
-                                Keterangan Capaian <span className="text-red-600">*</span>
-                              </label>
-                              <div className="flex items-start gap-1.5">
-                                <textarea
-                                  rows={3}
-                                  disabled={readOnly}
-                                  value={draft.utamaKeterangan}
-                                  onChange={(e) =>
-                                    updateDraft((prev) => ({
-                                      ...prev,
-                                      utamaKeterangan: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="Deskripsi capaian wajib diisi..."
-                                  className={`flex-1 min-w-0 min-h-[78px] px-3 py-2 rounded-xl border text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
-                                    draft.utamaProgram &&
-                                    (draft.utamaKelas.trim() || (currentKonversiInfo?.predikat ?? draft.utamaPredikat).trim()) &&
-                                    !draft.utamaKeterangan.trim()
-                                      ? 'border-red-400 bg-red-50/40'
-                                      : 'border-slate-200'
-                                  }`}
-                                />
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <label
+                                  htmlFor="program-utama-ket"
+                                  className="block text-xs font-medium text-slate-600"
+                                >
+                                  Keterangan Capaian <span className="text-red-600">*</span>
+                                </label>
                                 {!readOnly && draft.utamaKeterangan.length > 0 && (
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      updateDraft((prev) => ({...prev, utamaKeterangan: ''}))
-                                    }
+                                    onClick={() => {
+                                      saveDescUndo('program:utama', draft.utamaKeterangan, 'Urungkan reset');
+                                      updateDraft((prev) => ({...prev, utamaKeterangan: ''}));
+                                    }}
                                     title="Kosongkan keterangan capaian"
                                     aria-label="Reset keterangan program utama"
-                                    className="min-h-[38px] min-w-[38px] px-2 rounded-xl border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 hover:border-red-300 hover:bg-red-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-red-700 cursor-pointer"
                                   >
-                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Reset</span>
                                   </button>
                                 )}
                               </div>
+                              <textarea
+                                id="program-utama-ket"
+                                rows={3}
+                                disabled={readOnly}
+                                value={draft.utamaKeterangan}
+                                onChange={(e) => {
+                                  clearDescUndo('program:utama');
+                                  updateDraft((prev) => ({
+                                    ...prev,
+                                    utamaKeterangan: e.target.value,
+                                  }));
+                                }}
+                                onBlur={() =>
+                                  setDescBlurred((old) => ({...old, 'program:utama': true}))
+                                }
+                                placeholder="Deskripsi capaian wajib diisi..."
+                                className={`w-full min-h-[82px] px-3 py-2 rounded-xl border text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                                  draft.utamaProgram &&
+                                  (draft.utamaKelas.trim() || (currentKonversiInfo?.predikat ?? draft.utamaPredikat).trim()) &&
+                                  !draft.utamaKeterangan.trim()
+                                    ? descSaveAttempted || descBlurred['program:utama']
+                                      ? 'border-red-400 bg-red-50/40'
+                                      : 'border-amber-300 bg-amber-50/25'
+                                    : 'border-slate-200'
+                                }`}
+                              />
                               <EydHint
                                 compact
                                 value={draft.utamaKeterangan}
                                 config={effectivePengaturan?.eyd_config}
                                 disabled={readOnly}
-                                onApplyFix={(fixed) =>
-                                  updateDraft((prev) => ({...prev, utamaKeterangan: fixed}))
-                                }
+                                forceCheck={descSaveAttempted || Boolean(descBlurred['program:utama'])}
+                                onApplyFix={(fixed) => {
+                                  saveDescUndo('program:utama', draft.utamaKeterangan, 'Urungkan perapian');
+                                  updateDraft((prev) => ({...prev, utamaKeterangan: fixed}));
+                                }}
+                                undoValue={descUndoMap['program:utama']?.prev ?? null}
+                                undoLabel={descUndoMap['program:utama']?.label}
+                                onUndo={() => {
+                                  const snap = descUndoMap['program:utama'];
+                                  if (!snap) return;
+                                  updateDraft((prev) => ({...prev, utamaKeterangan: snap.prev}));
+                                  clearDescUndo('program:utama');
+                                }}
                               />
                             </div>
                           </div>
@@ -3357,9 +3533,29 @@ export function RaporWaliView({
                           </div>
 
                           <div className="sm:col-span-12">
-                            <label className="block text-xs font-medium text-slate-600 mb-1">
-                              Keterangan Capaian <span className="text-red-600">*</span>
-                            </label>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <label
+                                htmlFor="program-kanvas-ket"
+                                className="block text-xs font-medium text-slate-600"
+                              >
+                                Keterangan Capaian <span className="text-red-600">*</span>
+                              </label>
+                              {!isKanvasLockedByMentor && !readOnly && draft.kanvasKeterangan.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    saveDescUndo('program:kanvas', draft.kanvasKeterangan, 'Urungkan reset');
+                                    updateDraft((prev) => ({...prev, kanvasKeterangan: ''}));
+                                  }}
+                                  title="Kosongkan keterangan capaian KANVAS"
+                                  aria-label="Reset keterangan KANVAS"
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 hover:border-red-300 hover:bg-red-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-red-700 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reset</span>
+                                </button>
+                              )}
+                            </div>
                             {isKanvasLockedByMentor ? (
                               <div className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm text-slate-700 flex items-start justify-between gap-2 leading-relaxed">
                                 <span className="whitespace-pre-wrap break-words">
@@ -3368,39 +3564,31 @@ export function RaporWaliView({
                                 <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
                               </div>
                             ) : (
-                              <div className="flex items-start gap-1.5">
-                                <textarea
-                                  rows={3}
-                                  disabled={readOnly}
-                                  value={draft.kanvasKeterangan}
-                                  onChange={(e) =>
-                                    updateDraft((prev) => ({
-                                      ...prev,
-                                      kanvasKeterangan: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
-                                  className={`flex-1 min-w-0 min-h-[78px] px-3 py-2 rounded-xl border text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
-                                    (draft.kanvasKelas.trim() || draft.kanvasPredikat.trim()) &&
-                                    !draft.kanvasKeterangan.trim()
+                              <textarea
+                                id="program-kanvas-ket"
+                                rows={3}
+                                disabled={readOnly}
+                                value={draft.kanvasKeterangan}
+                                onChange={(e) => {
+                                  clearDescUndo('program:kanvas');
+                                  updateDraft((prev) => ({
+                                    ...prev,
+                                    kanvasKeterangan: e.target.value,
+                                  }));
+                                }}
+                                onBlur={() =>
+                                  setDescBlurred((old) => ({...old, 'program:kanvas': true}))
+                                }
+                                placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
+                                className={`w-full min-h-[82px] px-3 py-2 rounded-xl border text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                                  (draft.kanvasKelas.trim() || draft.kanvasPredikat.trim()) &&
+                                  !draft.kanvasKeterangan.trim()
+                                    ? descSaveAttempted || descBlurred['program:kanvas']
                                       ? 'border-red-400 bg-red-50/40'
-                                      : 'border-slate-200'
-                                  }`}
-                                />
-                                {!readOnly && draft.kanvasKeterangan.length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateDraft((prev) => ({...prev, kanvasKeterangan: ''}))
-                                    }
-                                    title="Kosongkan keterangan capaian KANVAS"
-                                    aria-label="Reset keterangan KANVAS"
-                                    className="min-h-[38px] min-w-[38px] px-2 rounded-xl border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 inline-flex items-center justify-center shrink-0 cursor-pointer"
-                                  >
-                                    <RotateCcw className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                              </div>
+                                      : 'border-amber-300 bg-amber-50/25'
+                                    : 'border-slate-200'
+                                }`}
+                              />
                             )}
                             {!isKanvasLockedByMentor && (
                               <EydHint
@@ -3408,9 +3596,19 @@ export function RaporWaliView({
                                 value={draft.kanvasKeterangan}
                                 config={effectivePengaturan?.eyd_config}
                                 disabled={readOnly}
-                                onApplyFix={(fixed) =>
-                                  updateDraft((prev) => ({...prev, kanvasKeterangan: fixed}))
-                                }
+                                forceCheck={descSaveAttempted || Boolean(descBlurred['program:kanvas'])}
+                                onApplyFix={(fixed) => {
+                                  saveDescUndo('program:kanvas', draft.kanvasKeterangan, 'Urungkan perapian');
+                                  updateDraft((prev) => ({...prev, kanvasKeterangan: fixed}));
+                                }}
+                                undoValue={descUndoMap['program:kanvas']?.prev ?? null}
+                                undoLabel={descUndoMap['program:kanvas']?.label}
+                                onUndo={() => {
+                                  const snap = descUndoMap['program:kanvas'];
+                                  if (!snap) return;
+                                  updateDraft((prev) => ({...prev, kanvasKeterangan: snap.prev}));
+                                  clearDescUndo('program:kanvas');
+                                }}
                               />
                             )}
                           </div>
@@ -3546,12 +3744,19 @@ export function RaporWaliView({
                                     <div className="order-last sm:order-none sm:col-span-1 sm:self-end flex justify-end">
                                       <button
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
+                                          setDescUndoMap((old) => {
+                                            const next = {...old};
+                                            for (const k of Object.keys(next)) {
+                                              if (k.startsWith('ekskul:')) delete next[k];
+                                            }
+                                            return next;
+                                          });
                                           updateDraft((prev) => ({
                                             ...prev,
                                             ekskul: prev.ekskul.filter((_, i) => i !== idx),
-                                          }))
-                                        }
+                                          }));
+                                        }}
                                         aria-label={`Hapus ekskul ${idx + 1}`}
                                         className="w-full sm:w-auto min-h-[38px] sm:min-w-[38px] px-3 sm:px-0 rounded-xl border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-600 hover:text-red-700 inline-flex items-center justify-center gap-1.5 cursor-pointer"
                                       >
@@ -3564,42 +3769,70 @@ export function RaporWaliView({
                                   )}
 
                                   <div className="sm:col-span-12">
-                                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                                      Keterangan {!isEkskulReadOnly && <span className="text-red-600">*</span>}
-                                    </label>
-                                    <div className="flex items-start gap-1.5">
-                                      <textarea
-                                        rows={3}
-                                        disabled={isEkskulReadOnly}
-                                        value={row.keterangan}
-                                        onChange={(e) => updateEkskulRow({keterangan: e.target.value})}
-                                        placeholder={isEkskulReadOnly ? '—' : 'Deskripsi partisipasi (wajib diisi)...'}
-                                        className={`flex-1 min-w-0 min-h-[78px] px-3 py-2 rounded-xl border text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
-                                          !isEkskulReadOnly &&
-                                          (row.nama_ekskul.trim() || row.predikat.trim()) &&
-                                          !row.keterangan.trim()
-                                            ? 'border-red-400 bg-red-50/40'
-                                            : 'border-slate-200'
-                                        }`}
-                                      />
+                                    <div className="flex items-center justify-between gap-2 mb-1">
+                                      <label
+                                        htmlFor={`wali-ekskul-ket-${idx}`}
+                                        className="block text-xs font-medium text-slate-600"
+                                      >
+                                        Keterangan {!isEkskulReadOnly && <span className="text-red-600">*</span>}
+                                      </label>
                                       {!isEkskulReadOnly && row.keterangan.length > 0 && (
                                         <button
                                           type="button"
-                                          onClick={() => updateEkskulRow({keterangan: ''})}
+                                          onClick={() => {
+                                            saveDescUndo(`ekskul:${idx}`, row.keterangan, 'Urungkan reset');
+                                            updateEkskulRow({keterangan: ''});
+                                          }}
                                           title="Kosongkan keterangan ekskul"
                                           aria-label={`Reset keterangan ekskul ${idx + 1}`}
-                                          className="min-h-[38px] min-w-[38px] px-2 rounded-xl border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 hover:border-red-300 hover:bg-red-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-red-700 cursor-pointer"
                                         >
-                                          <RotateCcw className="w-3.5 h-3.5" />
+                                          <RotateCcw className="w-3 h-3" />
+                                          <span>Reset</span>
                                         </button>
                                       )}
                                     </div>
+                                    <textarea
+                                      id={`wali-ekskul-ket-${idx}`}
+                                      rows={3}
+                                      disabled={isEkskulReadOnly}
+                                      value={row.keterangan}
+                                      onChange={(e) => {
+                                        clearDescUndo(`ekskul:${idx}`);
+                                        updateEkskulRow({keterangan: e.target.value});
+                                      }}
+                                      onBlur={() =>
+                                        setDescBlurred((old) => ({...old, [`ekskul:${idx}`]: true}))
+                                      }
+                                      placeholder={isEkskulReadOnly ? '—' : 'Deskripsi partisipasi (wajib diisi)...'}
+                                      className={`w-full min-h-[82px] px-3 py-2 rounded-xl border text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                                        !isEkskulReadOnly &&
+                                        (row.nama_ekskul.trim() || row.predikat.trim()) &&
+                                        !row.keterangan.trim()
+                                          ? descSaveAttempted || descBlurred[`ekskul:${idx}`]
+                                            ? 'border-red-400 bg-red-50/40'
+                                            : 'border-amber-300 bg-amber-50/25'
+                                          : 'border-slate-200'
+                                      }`}
+                                    />
                                     <EydHint
                                       compact
                                       value={row.keterangan}
                                       config={effectivePengaturan?.eyd_config}
                                       disabled={isEkskulReadOnly}
-                                      onApplyFix={(fixed) => updateEkskulRow({keterangan: fixed})}
+                                      forceCheck={descSaveAttempted || Boolean(descBlurred[`ekskul:${idx}`])}
+                                      onApplyFix={(fixed) => {
+                                        saveDescUndo(`ekskul:${idx}`, row.keterangan, 'Urungkan perapian');
+                                        updateEkskulRow({keterangan: fixed});
+                                      }}
+                                      undoValue={descUndoMap[`ekskul:${idx}`]?.prev ?? null}
+                                      undoLabel={descUndoMap[`ekskul:${idx}`]?.label}
+                                      onUndo={() => {
+                                        const snap = descUndoMap[`ekskul:${idx}`];
+                                        if (!snap) return;
+                                        updateEkskulRow({keterangan: snap.prev});
+                                        clearDescUndo(`ekskul:${idx}`);
+                                      }}
                                     />
                                   </div>
                                 </div>
