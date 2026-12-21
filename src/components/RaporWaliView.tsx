@@ -584,7 +584,7 @@ export function RaporWaliView({
 
     const profilCountBySiswa = new Map<string, number>();
     for (const p of data.profil_lulusan) {
-      if (p.predikat.trim() || p.deskripsi.trim()) {
+      if (p.predikat.trim() && p.deskripsi.trim()) {
         profilCountBySiswa.set(p.siswa_id, (profilCountBySiswa.get(p.siswa_id) || 0) + 1);
       }
     }
@@ -620,12 +620,14 @@ export function RaporWaliView({
         progEntry?.utama &&
           (progEntry.utama.program === 'Kitab Kuning' || progEntry.utama.program === 'Tahfizh') &&
           progEntry.utama.kelas_program.trim() &&
-          effectiveUtamaPredikat.trim()
+          effectiveUtamaPredikat.trim() &&
+          progEntry.utama.keterangan.trim()
       );
       const hasKanvasOk = Boolean(
         progEntry?.kanvas &&
           progEntry.kanvas.kelas_program.trim() &&
-          progEntry.kanvas.predikat.trim()
+          progEntry.kanvas.predikat.trim() &&
+          progEntry.kanvas.keterangan.trim()
       );
       map.set(s.id, {
         profilCount: profilCountBySiswa.get(s.id) || 0,
@@ -828,6 +830,23 @@ export function RaporWaliView({
   const handleSaveStudent = async (advanceNext = false): Promise<boolean> => {
     if (!currentStudent || readOnly || subTab === 'absensi_catatan') return false;
 
+    if (subTab === 'profil') {
+      const missingProfilDesc = draft.profil.find(
+        (p) =>
+          (p.predikat.trim() && !p.deskripsi.trim()) ||
+          (!p.predikat.trim() && p.deskripsi.trim())
+      );
+      if (missingProfilDesc) {
+        const meta = DIMENSI_PROFIL_LULUSAN.find((m) => m.kode === missingProfilDesc.dimensi_kode);
+        toast.error(
+          !missingProfilDesc.deskripsi.trim()
+            ? `Deskripsi capaian wajib diisi untuk dimensi ${meta?.nama || missingProfilDesc.dimensi_kode}.`
+            : `Pilih predikat untuk dimensi ${meta?.nama || missingProfilDesc.dimensi_kode}.`
+        );
+        return false;
+      }
+    }
+
     if (
       subTab === 'program_ekskul' &&
       !draft.utamaProgram &&
@@ -835,6 +854,45 @@ export function RaporWaliView({
     ) {
       toast.error('Pilih Program Utama (Kitab Kuning atau Tahfizh) pada Baris 1 terlebih dahulu.');
       return false;
+    }
+
+    if (subTab === 'program_ekskul') {
+      const konversiPred =
+        data?.program_konversi_source
+          ? data.program_konversi_source.by_siswa[currentStudent.id]?.predikat || ''
+          : draft.utamaPredikat;
+      if (draft.utamaProgram && (draft.utamaKelas.trim() || konversiPred.trim()) && !draft.utamaKeterangan.trim()) {
+        toast.error(`Keterangan capaian Program Utama (${draft.utamaProgram}) wajib diisi.`);
+        return false;
+      }
+      const savedKanvasKelas = (currentKanvasSavedRow?.kelas_program || '').trim().toLowerCase();
+      const draftKanvasKelas = draft.kanvasKelas.trim().toLowerCase();
+      const mentorsMap = data?.kanvas_mentors_by_kelas || {};
+      const kanvasLocked =
+        user.role !== 'admin' &&
+        Object.entries(mentorsMap).some(([kName, names]) => {
+          const kn = kName.trim().toLowerCase();
+          return names.length > 0 && (kn === savedKanvasKelas || kn === draftKanvasKelas);
+        });
+      if (
+        !kanvasLocked &&
+        (draft.kanvasKelas.trim() || draft.kanvasPredikat.trim()) &&
+        !draft.kanvasKeterangan.trim()
+      ) {
+        toast.error('Keterangan capaian program KANVAS wajib diisi.');
+        return false;
+      }
+      if (user.role === 'admin') {
+        const invalidEk = draft.ekskul.find(
+          (e) =>
+            (e.nama_ekskul.trim() || e.predikat.trim() || e.keterangan.trim()) &&
+            (!e.nama_ekskul.trim() || !e.predikat.trim() || !e.keterangan.trim())
+        );
+        if (invalidEk) {
+          toast.error('Nama kegiatan, predikat, dan keterangan ekstrakurikuler wajib diisi lengkap.');
+          return false;
+        }
+      }
     }
 
     setSavingStudent(true);
@@ -1288,7 +1346,7 @@ export function RaporWaliView({
 
   const canSwitchKelas = data.accessible_kelas.length > 1;
   const filledProfilInDraft = draft.profil.filter(
-    (p) => p.predikat.trim() || p.deskripsi.trim()
+    (p) => p.predikat.trim() && p.deskripsi.trim()
   ).length;
   const activeUtamaClassOptions =
     draft.utamaProgram === 'Kitab Kuning'
@@ -2830,7 +2888,7 @@ export function RaporWaliView({
                         Dimensi Profil Lulusan
                       </h3>
                       <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                        Terisi {filledProfilInDraft}/8 dimensi profil lulusan · Deskripsi boleh dikosongkan jika cukup memilih predikat.
+                        Lengkap {filledProfilInDraft}/8 dimensi profil lulusan · Predikat dan deskripsi capaian wajib diisi.
                       </p>
                     </div>
                     {!readOnly && templateMassalAktif && (
@@ -2903,10 +2961,15 @@ export function RaporWaliView({
                           <textarea
                             rows={2}
                             disabled={readOnly}
+                            required={Boolean(row.predikat.trim())}
                             value={row.deskripsi}
                             onChange={(e) => updateProfilRow({deskripsi: e.target.value})}
-                            placeholder={`Capaian / deskripsi perkembangan ${meta.nama.toLowerCase()} (opsional, boleh dikosongkan)...`}
-                            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                            placeholder={`Capaian / deskripsi perkembangan ${meta.nama.toLowerCase()} (wajib diisi)...`}
+                            className={`w-full px-3 py-2 rounded-xl border text-xs sm:text-sm text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                              row.predikat.trim() && !row.deskripsi.trim()
+                                ? 'border-red-400 bg-red-50/40'
+                                : 'border-slate-200'
+                            }`}
                           />
                         </div>
                       );
@@ -3098,7 +3161,7 @@ export function RaporWaliView({
 
                             <div className="sm:col-span-5">
                               <label className="block text-xs font-medium text-slate-600 mb-1">
-                                Keterangan Capaian
+                                Keterangan Capaian <span className="text-red-600">*</span>
                               </label>
                               <input
                                 type="text"
@@ -3110,8 +3173,14 @@ export function RaporWaliView({
                                     utamaKeterangan: e.target.value,
                                   }))
                                 }
-                                placeholder="Catatan singkat capaian..."
-                                className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                                placeholder="Deskripsi capaian wajib diisi..."
+                                className={`w-full min-h-[38px] px-3 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                                  draft.utamaProgram &&
+                                  (draft.utamaKelas.trim() || (currentKonversiInfo?.predikat ?? draft.utamaPredikat).trim()) &&
+                                  !draft.utamaKeterangan.trim()
+                                    ? 'border-red-400 bg-red-50/40'
+                                    : 'border-slate-200'
+                                }`}
                               />
                             </div>
                           </div>
@@ -3244,7 +3313,7 @@ export function RaporWaliView({
 
                           <div className="sm:col-span-5">
                             <label className="block text-xs font-medium text-slate-600 mb-1">
-                              Keterangan Capaian
+                              Keterangan Capaian <span className="text-red-600">*</span>
                             </label>
                             {isKanvasLockedByMentor ? (
                               <div className="w-full min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm text-slate-700 flex items-center justify-between gap-2">
@@ -3264,8 +3333,13 @@ export function RaporWaliView({
                                     kanvasKeterangan: e.target.value,
                                   }))
                                 }
-                                placeholder="Catatan singkat capaian KANVAS..."
-                                className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                                placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
+                                className={`w-full min-h-[38px] px-3 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                                  (draft.kanvasKelas.trim() || draft.kanvasPredikat.trim()) &&
+                                  !draft.kanvasKeterangan.trim()
+                                    ? 'border-red-400 bg-red-50/40'
+                                    : 'border-slate-200'
+                                }`}
                               />
                             )}
                           </div>
@@ -3399,15 +3473,21 @@ export function RaporWaliView({
 
                                   <div className={isEkskulReadOnly ? 'sm:col-span-5' : 'sm:col-span-4'}>
                                     <label className="block text-xs font-medium text-slate-600 mb-1">
-                                      Keterangan
+                                      Keterangan {!isEkskulReadOnly && <span className="text-red-600">*</span>}
                                     </label>
                                     <input
                                       type="text"
                                       disabled={isEkskulReadOnly}
                                       value={row.keterangan}
                                       onChange={(e) => updateEkskulRow({keterangan: e.target.value})}
-                                      placeholder={isEkskulReadOnly ? '—' : 'Catatan partisipasi...'}
-                                      className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                                      placeholder={isEkskulReadOnly ? '—' : 'Deskripsi partisipasi (wajib diisi)...'}
+                                      className={`w-full min-h-[38px] px-3 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                                        !isEkskulReadOnly &&
+                                        (row.nama_ekskul.trim() || row.predikat.trim()) &&
+                                        !row.keterangan.trim()
+                                          ? 'border-red-400 bg-red-50/40'
+                                          : 'border-slate-200'
+                                      }`}
                                     />
                                   </div>
 

@@ -730,33 +730,6 @@ export function TeacherHomeView({
             </section>
           )}
 
-          {/* Ekstrakurikuler (Pembina) */}
-          {filteredEkskulCards.length > 0 && onSelectEkskul && (
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2 px-1">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Award className="w-4 h-4 text-teal-700 shrink-0" />
-                  <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
-                    Ekstrakurikuler (Pembina) ({filteredEkskulCards.length})
-                  </h2>
-                </div>
-                <span className="text-[11px] sm:text-xs font-mono text-slate-500 tabular-nums shrink-0">
-                  {filteredEkskulCards.filter((c) => c.lengkap).length}/{filteredEkskulCards.length} lengkap
-                </span>
-              </div>
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
-                {filteredEkskulCards.map((ekCard) => (
-                  <EkskulCardButton
-                    key={ekCard.ekskul_id}
-                    card={ekCard}
-                    showOwnHint={user.role === 'panitia' && ekCard.can_edit}
-                    onClick={() => onSelectEkskul(ekCard.ekskul_id)}
-                  />
-                ))}
-              </div>
-            </section>
-          )}
-
           {user.role === 'panitia' && ownCards.length > 0 && (
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 px-1">

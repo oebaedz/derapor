@@ -2231,17 +2231,6 @@ export function AdminHubView({
         />
       )}
 
-      {tab === 'ekskul' && (
-        <AdminEkskulPanel
-          pengaturan={pengaturan}
-          readOnly={readOnly}
-          activeKelasList={activeKelasList}
-          allSiswa={siswaList}
-          profiles={profiles}
-          onDataChanged={() => void loadAll()}
-        />
-      )}
-
       {tab === 'waha' && (
         <AdminWahaPanel
           pengaturan={pengaturan}

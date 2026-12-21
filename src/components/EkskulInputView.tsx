@@ -173,7 +173,7 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
     let count = 0;
     for (const r of rows) {
       const d = drafts[r.siswa_id];
-      if (d && d.predikat.trim().length > 0) count++;
+      if (d && d.predikat.trim().length > 0 && d.keterangan.trim().length > 0) count++;
     }
     return count;
   }, [rows, drafts]);
@@ -229,6 +229,18 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
     if (changedRows.length === 0) {
       setDirty(false);
       toast.info('Tidak ada perubahan nilai ekstrakurikuler untuk disimpan.');
+      return;
+    }
+    const incompleteRow = changedRows.find(
+      (r) =>
+        (r.predikat.length > 0 && r.keterangan.length === 0) ||
+        (r.predikat.length === 0 && r.keterangan.length > 0)
+    );
+    if (incompleteRow) {
+      const target = rows.find((item) => item.siswa_id === incompleteRow.siswa_id);
+      toast.error(
+        `Predikat dan keterangan wajib diisi lengkap${target ? ` untuk ${target.nama}` : ''}.`
+      );
       return;
     }
     setSaving(true);
@@ -683,7 +695,7 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
 
                     <div>
                       <label className="block text-[10px] font-medium text-slate-600 mb-1">
-                        Keterangan
+                        Keterangan <span className="text-red-600">*</span>
                       </label>
                       <input
                         type="text"
@@ -692,8 +704,12 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
                         onChange={(e) =>
                           updateRowDraft(r.siswa_id, {keterangan: e.target.value})
                         }
-                        placeholder={`Catatan keaktifan ${data.ekskul_nama}...`}
-                        className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
+                        placeholder={`Catatan keaktifan ${data.ekskul_nama} (wajib diisi)...`}
+                        className={`w-full min-h-[38px] px-3 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
+                          d.predikat.trim() && !d.keterangan.trim()
+                            ? 'border-red-400 bg-red-50/40'
+                            : 'border-slate-200'
+                        }`}
                       />
                     </div>
                   </div>
@@ -762,8 +778,12 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
                             onChange={(e) =>
                               updateRowDraft(r.siswa_id, {keterangan: e.target.value})
                             }
-                            placeholder={`Catatan keaktifan ${data.ekskul_nama}...`}
-                            className="w-full min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
+                            placeholder={`Catatan keaktifan ${data.ekskul_nama} (wajib diisi)...`}
+                            className={`w-full min-h-[36px] px-3 rounded-lg border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
+                              d.predikat.trim() && !d.keterangan.trim()
+                                ? 'border-red-400 bg-red-50/40'
+                                : 'border-slate-200'
+                            }`}
                           />
                         </td>
                         {data.can_edit && (

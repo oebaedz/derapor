@@ -580,6 +580,14 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
       toast.info('Tidak ada perubahan capaian kompetensi untuk disimpan.');
       return;
     }
+    const emptyRow = changedCapaianRows.find((r) => r.deskripsi_capaian.trim().length === 0);
+    if (emptyRow) {
+      const targetStudent = students.find((s) => s.siswa_id === emptyRow.siswa_id);
+      toast.error(
+        `Deskripsi capaian kompetensi wajib diisi${targetStudent ? ` untuk ${targetStudent.nama}` : ''}.`
+      );
+      return;
+    }
     setSavingCapaian(true);
     try {
       const res = await apiFetch<{saved: number; rows: RaporCapaianMapelItem[]}>(
@@ -1112,10 +1120,15 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
                     <textarea
                       rows={2}
                       disabled={!canEdit}
+                      required
                       value={row.deskripsi_capaian}
                       onChange={(e) => handleManualDeskripsiChange(s.siswa_id, e.target.value)}
-                      placeholder="Menunjukkan penguasaan yang baik dalam ... Perlu bimbingan dalam ..."
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:bg-slate-100"
+                      placeholder="Deskripsi capaian wajib diisi (mis. Menunjukkan penguasaan yang baik dalam ...)"
+                      className={`w-full px-3 py-2 rounded-xl border text-xs sm:text-sm text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:bg-slate-100 ${
+                        canEdit && row.deskripsi_capaian.trim().length === 0
+                          ? 'border-amber-300 bg-amber-50/20'
+                          : 'border-slate-200'
+                      }`}
                     />
                   </div>
                 </div>

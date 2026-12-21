@@ -566,7 +566,7 @@ export function AdminEkskulPanel({
                 Daftar Anggota Ekstrakurikuler ({filteredMembers.length})
               </h2>
               <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
-                Keanggotaan siswa dikelola melalui Impor TSV. Admin dapat mengeluarkan anggota bila diperlukan.
+                Keanggotaan siswa dapat dikelola lewat Impor TSV maupun langsung oleh Pembina di menu Input Nilai. Admin dapat mengeluarkan anggota bila diperlukan.
               </p>
             </div>
 

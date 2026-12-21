@@ -1317,7 +1317,7 @@ export function createApiApp(): express.Express {
         if (!kName) continue;
         const entry = kanvasRowsByKelas.get(kName) || {total: 0, filled: 0};
         entry.total++;
-        if (pr.predikat.trim().length > 0) {
+        if (pr.predikat.trim().length > 0 && pr.keterangan.trim().length > 0) {
           entry.filled++;
         }
         kanvasRowsByKelas.set(kName, entry);
@@ -1385,7 +1385,7 @@ export function createApiApp(): express.Express {
         }
         totalSet.add(ex.siswa_id);
 
-        if (ex.predikat.trim().length > 0) {
+        if (ex.predikat.trim().length > 0 && ex.keterangan.trim().length > 0) {
           let filledSet = filledMemberByEkskul.get(matchedEkId);
           if (!filledSet) {
             filledSet = new Set<string>();
@@ -5160,12 +5160,20 @@ export function createApiApp(): express.Express {
         nilaiAngka !== null
           ? convertNilaiToPredikat(nilaiAngka, effectiveKonversiConfig)
           : String(item?.predikat ?? '').trim().slice(0, 80);
+      const keterangan = String(item?.keterangan ?? '').trim().slice(0, 500);
+
+      if ((predikat.length > 0 && keterangan.length === 0) || (predikat.length === 0 && keterangan.length > 0)) {
+        res.status(400).json({
+          error: 'Predikat dan keterangan capaian KANVAS wajib diisi lengkap.',
+        });
+        return;
+      }
 
       sanitizedRows.push({
         siswa_id: siswaId,
         nilai_angka: nilaiAngka,
         predikat,
-        keterangan: String(item?.keterangan ?? '').trim().slice(0, 500),
+        keterangan,
       });
     }
 
@@ -5730,591 +5738,18 @@ export function createApiApp(): express.Express {
     for (const item of rawRows as Array<Record<string, unknown>>) {
       const siswaId = String(item?.siswa_id || '').trim();
       if (!siswaId || !memberIds.has(siswaId)) continue;
-      sanitizedRows.push({
-        siswa_id: siswaId,
-        predikat: String(item?.predikat ?? '').trim().slice(0, 60),
-        keterangan: String(item?.keterangan ?? '').trim().slice(0, 500),
-      });
-    }
-
-    await dbBatchSaveEkskulScores({
-      ekskulId: ekskul.id,
-      ekskulNama: ekskul.nama,
-      rows: sanitizedRows,
-      userId: user.id,
-    });
-
-    if (sanitizedRows.length > 0) {
-      void dbAppendActivityLog({
-        kategori: 'rapor_status',
-        aksi: 'simpan_nilai_ekskul',
-        pelaku_id: user.id,
-        pelaku_nama: user.nama,
-        pelaku_role: user.role,
-        ringkasan: `Menyimpan nilai ekskul ${ekskul.nama} untuk ${sanitizedRows.length} siswa.`,
-        detail: {ekskul_id: ekskul.id, ekskul_nama: ekskul.nama, saved: sanitizedRows.length},
-      });
-    }
-
-    res.json({saved: sanitizedRows.length, rows: sanitizedRows});
-  });
-
-  // ================== ADMIN & PEMBINA: EKSTRAKURIKULER ==================
-
-  app.get('/api/admin/ekskul', requireAuth, requireAdminRead, async (_req: AuthedRequest, res) => {
-    const bundle = await dbListEkskul(false);
-    res.json({ekskul: bundle.rows, migration_required: bundle.migration_required});
-  });
-
-  app.post('/api/admin/ekskul', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
-    const nama = String(req.body?.nama || '').trim().slice(0, 80);
-    const urutan = Number.isFinite(Number(req.body?.urutan))
-      ? Math.max(1, Math.round(Number(req.body.urutan)))
-      : 1;
-    if (!nama) {
-      res.status(400).json({error: 'Nama ekstrakurikuler wajib diisi.'});
-      return;
-    }
-    const saved = await dbUpsertEkskul(nama, urutan);
-    res.json({ekskul: saved});
-  });
-
-  app.patch('/api/admin/ekskul/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
-    const updates: Partial<EkskulItem> = {};
-    if (typeof req.body?.nama === 'string' && req.body.nama.trim()) {
-      updates.nama = req.body.nama.trim().slice(0, 80);
-    }
-    if (Number.isFinite(Number(req.body?.urutan))) {
-      updates.urutan = Math.max(1, Math.round(Number(req.body.urutan)));
-    }
-    if (typeof req.body?.aktif === 'boolean') {
-      updates.aktif = req.body.aktif;
-    }
-    const saved = await dbUpdateEkskul(req.params.id, updates);
-    res.json({ekskul: saved});
-  });
-
-  app.post('/api/admin/ekskul/reorder', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
-    const rawIds = req.body?.ordered_ids;
-    if (!Array.isArray(rawIds) || rawIds.length === 0) {
-      res.status(400).json({error: 'Daftar urutan ekstrakurikuler tidak valid.'});
-      return;
-    }
-    const orderedIds = rawIds.map((id: unknown) => String(id || '').trim()).filter(Boolean);
-    await dbReorderEkskul(orderedIds);
-    res.json({ok: true});
-  });
-
-  app.delete('/api/admin/ekskul/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
-    const result = await dbDeleteOrArchiveEkskul(req.params.id);
-    res.json(result);
-  });
-
-  app.get('/api/admin/pembina-ekskul', requireAuth, requireAdminRead, async (_req: AuthedRequest, res) => {
-    const [pembinaBundle, profiles, ekskulBundle] = await Promise.all([
-      dbListPembinaEkskul(),
-      dbListProfiles(false),
-      dbListEkskul(false),
-    ]);
-    const profMap = new Map(profiles.map((p) => [p.id, p]));
-    const ekMap = new Map(ekskulBundle.rows.map((ek) => [ek.id, ek]));
-    const mappings: PembinaEkskulMapping[] = pembinaBundle.rows
-      .map((r) => ({
-        id: r.id,
-        pembina_id: r.pembina_id,
-        pembina_nama: profMap.get(r.pembina_id)?.nama || 'Akun tidak ditemukan',
-        ekskul_id: r.ekskul_id,
-        ekskul_nama: ekMap.get(r.ekskul_id)?.nama || 'Ekskul dihapus',
-      }))
-      .sort(
-        (a, b) =>
-          a.ekskul_nama.localeCompare(b.ekskul_nama) ||
-          a.pembina_nama.localeCompare(b.pembina_nama)
-      );
-
-    res.json({
-      mappings,
-      migration_required: pembinaBundle.migration_required || ekskulBundle.migration_required,
-    });
-  });
-
-  app.post('/api/admin/pembina-ekskul', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
-    const pembinaId = String(req.body?.pembina_id || '').trim();
-    const ekskulId = String(req.body?.ekskul_id || '').trim();
-    if (!pembinaId || !ekskulId) {
-      res.status(400).json({error: 'Pilih akun pembina dan ekstrakurikuler.'});
-      return;
-    }
-
-    const [profile, ekskulBundle] = await Promise.all([
-      dbFindProfileById(pembinaId),
-      dbListEkskul(true),
-    ]);
-    if (!profile || !profile.aktif) {
-      res.status(400).json({error: 'Pembina harus berasal dari akun aktif (Guru, Panitia, atau Admin).'});
-      return;
-    }
-    const ekskul = ekskulBundle.rows.find((item) => item.id === ekskulId);
-    if (!ekskul) {
-      res.status(400).json({error: 'Ekstrakurikuler aktif tidak ditemukan.'});
-      return;
-    }
-
-    const saved = await dbCreatePembinaEkskul(pembinaId, ekskulId);
-    const mapping: PembinaEkskulMapping = {
-      id: saved.id,
-      pembina_id: saved.pembina_id,
-      pembina_nama: profile.nama,
-      ekskul_id: saved.ekskul_id,
-      ekskul_nama: ekskul.nama,
-    };
-    res.json({mapping});
-  });
-
-  app.delete('/api/admin/pembina-ekskul/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
-    await dbDeletePembinaEkskul(req.params.id);
-    res.json({deleted: true});
-  });
-
-  app.get('/api/admin/ekskul-anggota', requireAuth, requireAdminRead, async (req: AuthedRequest, res) => {
-    const ekskulId = typeof req.query.ekskulId === 'string' ? req.query.ekskulId.trim() : '';
-    const kelas = typeof req.query.kelas === 'string' ? req.query.kelas.trim() : '';
-    const [ekskulBundle, studentBundle, raporEkskulBundle] = await Promise.all([
-      dbListEkskul(true),
-      dbListSiswaIdentitas(kelas || undefined, true),
-      dbListAllRaporEkskul(),
-    ]);
-
-    const ekById = new Map(ekskulBundle.rows.map((e) => [e.id, e]));
-    const ekByName = new Map(ekskulBundle.rows.map((e) => [e.nama.trim().toLowerCase(), e]));
-    const studentById = new Map(studentBundle.rows.map((s) => [s.id, s]));
-
-    const members: Array<{
-      siswa_id: string;
-      nama: string;
-      kelas: string;
-      nisn: string;
-      ekskul_id: string;
-      ekskul_nama: string;
-      predikat: string;
-      keterangan: string;
-    }> = [];
-
-    for (const r of raporEkskulBundle.rows) {
-      const student = studentById.get(r.siswa_id);
-      if (!student) continue;
-      const matchedEk =
-        (r.ekskul_id ? ekById.get(r.ekskul_id) : undefined) ||
-        ekByName.get(r.nama_ekskul.trim().toLowerCase());
-      if (!matchedEk) continue;
-      if (ekskulId && matchedEk.id !== ekskulId) continue;
-
-      members.push({
-        siswa_id: student.id,
-        nama: student.nama,
-        kelas: student.kelas,
-        nisn: student.nisn || '',
-        ekskul_id: matchedEk.id,
-        ekskul_nama: matchedEk.nama,
-        predikat: r.predikat || '',
-        keterangan: r.keterangan || '',
-      });
-    }
-
-    res.json({
-      ekskul: ekskulBundle.rows,
-      members,
-      migration_required: ekskulBundle.migration_required || raporEkskulBundle.migration_required,
-    });
-  });
-
-  app.delete('/api/admin/ekskul-anggota', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
-    const siswaId = String(req.body?.siswa_id || '').trim();
-    const ekskulId = String(req.body?.ekskul_id || '').trim();
-    if (!siswaId || !ekskulId) {
-      res.status(400).json({error: 'siswa_id dan ekskul_id wajib diisi.'});
-      return;
-    }
-    const ekBundle = await dbListEkskul(false);
-    const ek = ekBundle.rows.find((item) => item.id === ekskulId);
-    if (!ek) {
-      res.status(404).json({error: 'Ekstrakurikuler tidak ditemukan.'});
-      return;
-    }
-    await dbRemoveEkskulMember(siswaId, ek.id, ek.nama);
-    res.json({deleted: true});
-  });
-
-  app.post('/api/admin/import/ekskul-anggota', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
-    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-    const autoCreateEkskul = req.body?.autoCreateEkskul !== false;
-    const replaceMembers = Boolean(req.body?.replaceMembers);
-
-    if (rows.length === 0) {
-      res.status(400).json({error: 'Tidak ada baris anggota ekstrakurikuler untuk diimpor.'});
-      return;
-    }
-
-    const [siswaBundle, ekBundle] = await Promise.all([
-      dbListSiswaIdentitas(undefined, false),
-      dbListEkskul(false),
-    ]);
-
-    const siswaByNisn = new Map<string, {id: string; nama: string; kelas: string; aktif: boolean}>();
-    const siswaByKelasNama = new Map<string, {id: string; nama: string; kelas: string; aktif: boolean}>();
-    for (const s of siswaBundle.rows) {
-      const cleanNisn = normalizeNisn(s.nisn);
-      if (cleanNisn && !siswaByNisn.has(cleanNisn)) {
-        siswaByNisn.set(cleanNisn, {id: s.id, nama: s.nama, kelas: s.kelas, aktif: s.aktif});
-      }
-      siswaByKelasNama.set(`${s.kelas}|${normalizeName(s.nama)}`, {
-        id: s.id,
-        nama: s.nama,
-        kelas: s.kelas,
-        aktif: s.aktif,
-      });
-    }
-
-    const ekByNorm = new Map<string, EkskulItem>();
-    let nextUrutan = 1;
-    for (const ek of ekBundle.rows) {
-      ekByNorm.set(normalizeName(ek.nama), ek);
-      nextUrutan = Math.max(nextUrutan, ek.urutan + 1);
-    }
-
-    const pendingNewEkskul = new Map<string, {nama: string; urutan: number}>();
-    const stagedPairs: Array<{
-      siswa_id: string;
-      ekNorm: string;
-      ekNama: string;
-      predikat?: string;
-      keterangan?: string;
-    }> = [];
-    const reactivateIds = new Set<string>();
-    const touchedSiswaIds = new Set<string>();
-    let matchedByNisn = 0;
-    let matchedByName = 0;
-    const errors: string[] = [];
-
-    for (let idx = 0; idx < rows.length; idx++) {
-      const r = rows[idx];
-      const cleanNisn = normalizeNisn(r?.nisn);
-      const kelas = String(r?.kelas || '').trim();
-      const nama = String(r?.nama || '').trim();
-
-      const byNisn = cleanNisn ? siswaByNisn.get(cleanNisn) : undefined;
-      const byName =
-        kelas && nama ? siswaByKelasNama.get(`${kelas}|${normalizeName(nama)}`) : undefined;
-      const matched = byNisn || byName;
-
-      if (!matched) {
-        errors.push(
-          `Baris ${idx + 1}: Siswa "${nama || '-'}" (NISN: ${cleanNisn || '-'}, Kelas: ${kelas || '-'}) tidak ditemukan di database siswa.`
-        );
-        continue;
-      }
-
-      const rawEk = String(r?.ekskul ?? '').trim();
-      if (!rawEk) {
-        errors.push(`Baris ${idx + 1} (${matched.nama}): Kolom nama ekstrakurikuler kosong.`);
-        continue;
-      }
-
-      const predikat = String(r?.predikat ?? '').trim().slice(0, 60);
-      const keterangan = String(r?.keterangan ?? '').trim().slice(0, 500);
-
-      const ekNames =
-        !predikat && !keterangan && /[,;]/.test(rawEk)
-          ? rawEk
-              .split(/[,;]/)
-              .map((part) => part.trim().slice(0, 80))
-              .filter(Boolean)
-          : [rawEk.slice(0, 80)];
-
-      let rowMatchedAny = false;
-      for (const ekNama of ekNames) {
-        const ekNorm = normalizeName(ekNama);
-        if (!ekNorm) continue;
-        const existingEk = ekByNorm.get(ekNorm);
-        if (!existingEk) {
-          if (!autoCreateEkskul) {
-            errors.push(
-              `Baris ${idx + 1} (${matched.nama}): Ekstrakurikuler "${ekNama}" belum terdaftar di master.`
-            );
-            continue;
-          }
-          if (!pendingNewEkskul.has(ekNorm)) {
-            pendingNewEkskul.set(ekNorm, {nama: ekNama, urutan: nextUrutan++});
-          }
-        }
-        stagedPairs.push({
-          siswa_id: matched.id,
-          ekNorm,
-          ekNama: existingEk ? existingEk.nama : ekNama,
-          predikat: predikat || undefined,
-          keterangan: keterangan || undefined,
-        });
-        rowMatchedAny = true;
-      }
-
-      if (rowMatchedAny) {
-        if (byNisn) matchedByNisn++;
-        else matchedByName++;
-        touchedSiswaIds.add(matched.id);
-        if (!matched.aktif) reactivateIds.add(matched.id);
-      }
-    }
-
-    if (reactivateIds.size > 0) {
-      await dbReactivateSiswaByIds(Array.from(reactivateIds));
-    }
-
-    let createdEkskul = 0;
-    if (pendingNewEkskul.size > 0) {
-      const created = await dbBatchUpsertEkskul(Array.from(pendingNewEkskul.values()));
-      createdEkskul = created.length;
-      for (const ek of created) {
-        ekByNorm.set(normalizeName(ek.nama), ek);
-      }
-    }
-
-    const dedupMembers = new Map<
-      string,
-      {
-        siswa_id: string;
-        ekskul_id: string;
-        ekskul_nama: string;
-        predikat?: string;
-        keterangan?: string;
-      }
-    >();
-    const touchedEkskulMap = new Map<string, {id: string; nama: string}>();
-
-    for (const st of stagedPairs) {
-      const ekObj = ekByNorm.get(st.ekNorm);
-      if (!ekObj) continue;
-      touchedEkskulMap.set(ekObj.id, {id: ekObj.id, nama: ekObj.nama});
-      dedupMembers.set(`${st.siswa_id}|${ekObj.id}`, {
-        siswa_id: st.siswa_id,
-        ekskul_id: ekObj.id,
-        ekskul_nama: ekObj.nama,
-        predikat: st.predikat,
-        keterangan: st.keterangan,
-      });
-    }
-
-    const memberPayload = Array.from(dedupMembers.values());
-    const batchRes =
-      memberPayload.length > 0
-        ? await dbBatchUpsertEkskulMembers({
-            rows: memberPayload,
-            userId: req.user!.id,
-            replaceEkskuls: replaceMembers ? Array.from(touchedEkskulMap.values()) : undefined,
-          })
-        : {inserted: 0, updated: 0, removed: 0};
-
-    void dbAppendActivityLog({
-      kategori: 'rapor_status',
-      aksi: 'impor_anggota_ekskul',
-      pelaku_id: req.user!.id,
-      pelaku_nama: req.user!.nama,
-      pelaku_role: req.user!.role,
-      ringkasan: `Mengimpor ${memberPayload.length} keanggotaan ekstrakurikuler (${touchedSiswaIds.size} siswa).`,
-      detail: {
-        inserted: batchRes.inserted,
-        updated: batchRes.updated,
-        removed: batchRes.removed,
-        created_ekskul: createdEkskul,
-      },
-    });
-
-    res.json({
-      matched_by_nisn: matchedByNisn,
-      matched_by_name: matchedByName,
-      updated_students: touchedSiswaIds.size,
-      total_memberships: memberPayload.length,
-      inserted: batchRes.inserted,
-      updated: batchRes.updated,
-      removed: batchRes.removed,
-      created_ekskul: createdEkskul,
-      errors,
-    });
-  });
-
-  app.get('/api/ekskul/sheet', requireAuth, async (req: AuthedRequest, res) => {
-    const user = req.user!;
-    const ekskulId = String(req.query.ekskulId || '').trim();
-    if (!ekskulId) {
-      res.status(400).json({error: 'Parameter ekskulId wajib diisi.'});
-      return;
-    }
-
-    const [pengaturan, ekBundle, pembinaBundle, profiles, kelasRows, allSiswaRes, raporEkBundle] =
-      await Promise.all([
-        dbGetPengaturan(),
-        dbListEkskul(true),
-        dbListPembinaEkskul(),
-        dbListProfiles(true),
-        dbListKelas(true),
-        dbListSiswaIdentitas(undefined, true),
-        dbListAllRaporEkskul(),
-      ]);
-
-    const ekskul = ekBundle.rows.find((item) => item.id === ekskulId);
-    if (!ekskul) {
-      res.status(404).json({error: 'Ekstrakurikuler tidak ditemukan.'});
-      return;
-    }
-
-    const isAssignedPembina = pembinaBundle.rows.some(
-      (p) => p.ekskul_id === ekskul.id && p.pembina_id === user.id
-    );
-    const hasMonitoringAll =
-      user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
-    if (!hasMonitoringAll && !isAssignedPembina) {
-      res.status(403).json({error: 'Anda tidak dipetakan sebagai Pembina ekstrakurikuler ini.'});
-      return;
-    }
-
-    const profileMap = new Map(profiles.map((p) => [p.id, p]));
-    const pembinaNames = pembinaBundle.rows
-      .filter((p) => p.ekskul_id === ekskul.id)
-      .map((p) => profileMap.get(p.pembina_id)?.nama)
-      .filter((n): n is string => Boolean(n));
-
-    const kelasOrderMap = new Map(kelasRows.map((k) => [k.nama, k.urutan]));
-    const siswaById = new Map(allSiswaRes.rows.map((s) => [s.id, s]));
-    const targetNameNorm = ekskul.nama.trim().toLowerCase();
-
-    const seenSiswa = new Set<string>();
-    const rows: EkskulSheetStudentRow[] = [];
-    for (const ex of raporEkBundle.rows) {
-      const match =
-        ex.ekskul_id === ekskul.id || ex.nama_ekskul.trim().toLowerCase() === targetNameNorm;
-      if (!match) continue;
-      if (seenSiswa.has(ex.siswa_id)) continue;
-      const siswa = siswaById.get(ex.siswa_id);
-      if (!siswa) continue;
-      seenSiswa.add(ex.siswa_id);
-      rows.push({
-        siswa_id: siswa.id,
-        nama: siswa.nama,
-        kelas: siswa.kelas,
-        nisn: siswa.nisn || '',
-        predikat: ex.predikat || '',
-        keterangan: ex.keterangan || '',
-        updated_at: ex.updated_at || null,
-      });
-    }
-
-    rows.sort(
-      (a, b) =>
-        (kelasOrderMap.get(a.kelas) ?? 999) - (kelasOrderMap.get(b.kelas) ?? 999) ||
-        a.kelas.localeCompare(b.kelas) ||
-        a.nama.localeCompare(b.nama)
-    );
-
-    const hasEkskulPerm = hasPermission(user, pengaturan, 'ekskul.edit_own');
-    const isWindowOpen = Boolean(pengaturan.input_dibuka || pengaturan.menu_rapor_aktif);
-    const canEdit =
-      user.role === 'admin'
-        ? true
-        : isAssignedPembina && hasEkskulPerm && isWindowOpen;
-
-    const editReason = canEdit
-      ? undefined
-      : !isAssignedPembina
-        ? 'Mode hanya baca — Anda bukan Pembina yang dipetakan untuk ekstrakurikuler ini.'
-        : !hasEkskulPerm
-          ? 'Peran atau akun Anda tidak memiliki izin mengisi nilai ekstrakurikuler.'
-          : 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.';
-
-    const payload: EkskulSheetResponse = {
-      ekskul_id: ekskul.id,
-      ekskul_nama: ekskul.nama,
-      pengaturan,
-      pembina_names: pembinaNames,
-      can_edit: canEdit,
-      edit_reason: editReason,
-      rows,
-      migration_required:
-        ekBundle.migration_required ||
-        pembinaBundle.migration_required ||
-        raporEkBundle.migration_required,
-    };
-
-    res.json(payload);
-  });
-
-  app.put('/api/ekskul/sheet', requireAuth, async (req: AuthedRequest, res) => {
-    const user = req.user!;
-    const ekskulId = String(req.body?.ekskul_id || '').trim();
-    const rawRows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-    if (!ekskulId) {
-      res.status(400).json({error: 'ekskul_id wajib diisi.'});
-      return;
-    }
-
-    const [pengaturan, ekBundle, pembinaBundle, allActiveSiswa, raporEkBundle] = await Promise.all([
-      dbGetPengaturan(),
-      dbListEkskul(true),
-      dbListPembinaEkskul(),
-      dbListSiswa(),
-      dbListAllRaporEkskul(),
-    ]);
-
-    const ekskul = ekBundle.rows.find((item) => item.id === ekskulId);
-    if (!ekskul) {
-      res.status(404).json({error: 'Ekstrakurikuler tidak ditemukan.'});
-      return;
-    }
-
-    const isAssignedPembina = pembinaBundle.rows.some(
-      (p) => p.ekskul_id === ekskul.id && p.pembina_id === user.id
-    );
-    if (user.role !== 'admin') {
-      if (!isAssignedPembina) {
-        res.status(403).json({error: 'Anda tidak dipetakan sebagai Pembina ekstrakurikuler ini.'});
-        return;
-      }
-      if (!hasPermission(user, pengaturan, 'ekskul.edit_own')) {
-        res.status(403).json({error: 'Peran atau akun Anda tidak memiliki izin mengisi nilai ekstrakurikuler.'});
-        return;
-      }
-      if (!pengaturan.input_dibuka && !pengaturan.menu_rapor_aktif) {
-        res.status(403).json({
-          error: 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.',
-          locked: true,
+      const predikat = String(item?.predikat ?? '').trim().slice(0, 60);
+      const keterangan = String(item?.keterangan ?? '').trim().slice(0, 500);
+      if ((predikat.length > 0 && keterangan.length === 0) || (predikat.length === 0 && keterangan.length > 0)) {
+        res.status(400).json({
+          error: 'Predikat dan keterangan ekstrakurikuler wajib diisi lengkap.',
         });
         return;
       }
-    }
-
-    const activeStudentIds = new Set(allActiveSiswa.map((s) => s.id));
-    const targetNameNorm = ekskul.nama.trim().toLowerCase();
-    const memberIds = new Set<string>();
-    for (const ex of raporEkBundle.rows) {
-      if (
-        (ex.ekskul_id === ekskul.id || ex.nama_ekskul.trim().toLowerCase() === targetNameNorm) &&
-        activeStudentIds.has(ex.siswa_id)
-      ) {
-        memberIds.add(ex.siswa_id);
-      }
-    }
-
-    const sanitizedRows: Array<{
-      siswa_id: string;
-      predikat: string;
-      keterangan: string;
-    }> = [];
-
-    for (const item of rawRows as Array<Record<string, unknown>>) {
-      const siswaId = String(item?.siswa_id || '').trim();
-      if (!siswaId || !memberIds.has(siswaId)) continue;
       sanitizedRows.push({
         siswa_id: siswaId,
-        predikat: String(item?.predikat ?? '').trim().slice(0, 60),
-        keterangan: String(item?.keterangan ?? '').trim().slice(0, 500),
+        predikat,
+        keterangan,
       });
     }
 
@@ -6998,10 +6433,24 @@ export function createApiApp(): express.Express {
     const rawProfil = Array.isArray(req.body?.profil_lulusan)
       ? req.body.profil_lulusan.map((p: Record<string, unknown>) => ({
           dimensi_kode: Number(p?.dimensi_kode),
-          predikat: String(p?.predikat ?? '').slice(0, 80),
-          deskripsi: String(p?.deskripsi ?? '').slice(0, 1000),
+          predikat: String(p?.predikat ?? '').trim().slice(0, 80),
+          deskripsi: String(p?.deskripsi ?? '').trim().slice(0, 1000),
         }))
       : undefined;
+
+    if (rawProfil) {
+      const incompleteProfil = rawProfil.find(
+        (p: {predikat: string; deskripsi: string}) =>
+          (p.predikat.length > 0 && p.deskripsi.length === 0) ||
+          (p.predikat.length === 0 && p.deskripsi.length > 0)
+      );
+      if (incompleteProfil) {
+        res.status(400).json({
+          error: 'Predikat dan deskripsi capaian Dimensi Profil Lulusan wajib diisi lengkap.',
+        });
+        return;
+      }
+    }
 
     let programPayload:
       | {
@@ -7059,14 +6508,23 @@ export function createApiApp(): express.Express {
           res.status(400).json({error: 'Program utama hanya boleh Kitab Kuning atau Tahfizh.'});
           return;
         }
+        const effectiveUtamaPred =
+          lockedUtamaPredikat !== null
+            ? lockedUtamaPredikat
+            : String(rawUtama.predikat ?? '').trim().slice(0, 80);
+        const utamaKet = String(rawUtama.keterangan ?? '').trim().slice(0, 500);
+        const utamaKelas = String(rawUtama.kelas_program ?? '').trim().slice(0, 80);
+        if ((utamaKelas.length > 0 || effectiveUtamaPred.length > 0) && utamaKet.length === 0) {
+          res.status(400).json({
+            error: `Keterangan capaian Program Utama (${progName}) wajib diisi.`,
+          });
+          return;
+        }
         utama = {
           program: progName,
-          kelas_program: String(rawUtama.kelas_program ?? '').slice(0, 80),
-          predikat:
-            lockedUtamaPredikat !== null
-              ? lockedUtamaPredikat
-              : String(rawUtama.predikat ?? '').slice(0, 80),
-          keterangan: String(rawUtama.keterangan ?? '').slice(0, 500),
+          kelas_program: utamaKelas,
+          predikat: effectiveUtamaPred,
+          keterangan: utamaKet,
         };
       }
 
@@ -7099,11 +6557,16 @@ export function createApiApp(): express.Express {
         ? undefined
         : rawKanvas && typeof rawKanvas === 'object'
           ? {
-              kelas_program: String(rawKanvas.kelas_program ?? '').slice(0, 80),
-              predikat: String(rawKanvas.predikat ?? '').slice(0, 80),
-              keterangan: String(rawKanvas.keterangan ?? '').slice(0, 500),
+              kelas_program: String(rawKanvas.kelas_program ?? '').trim().slice(0, 80),
+              predikat: String(rawKanvas.predikat ?? '').trim().slice(0, 80),
+              keterangan: String(rawKanvas.keterangan ?? '').trim().slice(0, 500),
             }
           : null;
+
+      if (kanvas && (kanvas.kelas_program.length > 0 || kanvas.predikat.length > 0) && kanvas.keterangan.length === 0) {
+        res.status(400).json({error: 'Keterangan capaian program KANVAS wajib diisi.'});
+        return;
+      }
 
       programPayload = {utama, kanvas};
     }
@@ -7113,11 +6576,25 @@ export function createApiApp(): express.Express {
         ? req.body.ekskul.slice(0, 10).map((e: Record<string, unknown>) => ({
             ekskul_id:
               typeof e?.ekskul_id === 'string' && e.ekskul_id.trim() ? e.ekskul_id.trim() : null,
-            nama_ekskul: String(e?.nama_ekskul ?? '').slice(0, 120),
-            predikat: String(e?.predikat ?? '').slice(0, 60),
-            keterangan: String(e?.keterangan ?? '').slice(0, 500),
+            nama_ekskul: String(e?.nama_ekskul ?? '').trim().slice(0, 120),
+            predikat: String(e?.predikat ?? '').trim().slice(0, 60),
+            keterangan: String(e?.keterangan ?? '').trim().slice(0, 500),
           }))
         : undefined;
+
+    if (rawEkskul) {
+      const incompleteEkskul = rawEkskul.find(
+        (e: {nama_ekskul: string; predikat: string; keterangan: string}) =>
+          (e.nama_ekskul.length > 0 || e.predikat.length > 0 || e.keterangan.length > 0) &&
+          (e.nama_ekskul.length === 0 || e.predikat.length === 0 || e.keterangan.length === 0)
+      );
+      if (incompleteEkskul) {
+        res.status(400).json({
+          error: 'Nama kegiatan, predikat, dan keterangan ekstrakurikuler wajib diisi lengkap.',
+        });
+        return;
+      }
+    }
 
     let catatanPayload:
       | {
@@ -7611,6 +7088,11 @@ export function createApiApp(): express.Express {
 
     if (validRows.length === 0) {
       res.status(400).json({error: 'Tidak ada baris siswa yang valid untuk kelas ini.'});
+      return;
+    }
+
+    if (validRows.some((r: {deskripsi_capaian: string}) => r.deskripsi_capaian.trim().length === 0)) {
+      res.status(400).json({error: 'Seluruh deskripsi capaian kompetensi wajib diisi.'});
       return;
     }
 
