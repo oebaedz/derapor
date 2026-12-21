@@ -1331,10 +1331,7 @@ export function createApiApp(): express.Express {
         const stats = kanvasRowsByKelas.get(pk.nama.trim().toLowerCase()) || {total: 0, filled: 0};
         const mentorNames = mentorsByPkId.get(pk.id) || [];
         const canEditKanvas =
-          user.role === 'admin'
-            ? true
-            : userMentoredPkIds.has(pk.id) &&
-              Boolean(pengaturan.input_dibuka || pengaturan.menu_rapor_aktif);
+          user.role === 'admin' ? true : userMentoredPkIds.has(pk.id);
         kanvasCards.push({
           program_kelas_id: pk.id,
           kelas_program: pk.nama,
@@ -1407,9 +1404,7 @@ export function createApiApp(): express.Express {
         const canEditEkskul =
           user.role === 'admin'
             ? true
-            : userPembinaEkskulIds.has(ek.id) &&
-              canEditEkskulPerm &&
-              Boolean(pengaturan.input_dibuka || pengaturan.menu_rapor_aktif);
+            : userPembinaEkskulIds.has(ek.id) && canEditEkskulPerm;
         ekskulCards.push({
           ekskul_id: ek.id,
           ekskul_nama: ek.nama,
@@ -5051,17 +5046,12 @@ export function createApiApp(): express.Express {
         a.nama.localeCompare(b.nama)
     );
 
-    const canEdit =
-      user.role === 'admin'
-        ? true
-        : isAssignedMentor && Boolean(pengaturan.input_dibuka || pengaturan.menu_rapor_aktif);
+    const canEdit = user.role === 'admin' ? true : isAssignedMentor;
     const editReason = canEdit
       ? undefined
       : user.role === 'panitia' && !isAssignedMentor
         ? 'Peran Panitia bersifat hanya-baca di kelas KANVAS yang tidak Anda ampu.'
-        : !isAssignedMentor
-          ? 'Anda tidak dipetakan sebagai Mentor kelas KANVAS ini.'
-          : 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.';
+        : 'Anda tidak dipetakan sebagai Mentor kelas KANVAS ini.';
 
     const payload: KanvasSheetResponse = {
       program_kelas_id: pk.id,
@@ -5107,13 +5097,6 @@ export function createApiApp(): express.Express {
     if (user.role !== 'admin') {
       if (!isAssignedMentor) {
         res.status(403).json({error: 'Anda tidak dipetakan sebagai Mentor kelas KANVAS ini.'});
-        return;
-      }
-      if (!pengaturan.input_dibuka && !pengaturan.menu_rapor_aktif) {
-        res.status(403).json({
-          error: 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.',
-          locked: true,
-        });
         return;
       }
     }
@@ -5642,19 +5625,16 @@ export function createApiApp(): express.Express {
     );
 
     const hasEkskulPerm = hasPermission(user, pengaturan, 'ekskul.edit_own');
-    const isWindowOpen = Boolean(pengaturan.input_dibuka || pengaturan.menu_rapor_aktif);
     const canEdit =
       user.role === 'admin'
         ? true
-        : isAssignedPembina && hasEkskulPerm && isWindowOpen;
+        : isAssignedPembina && hasEkskulPerm;
 
     const editReason = canEdit
       ? undefined
       : !isAssignedPembina
         ? 'Mode hanya baca — Anda bukan Pembina yang dipetakan untuk ekstrakurikuler ini.'
-        : !hasEkskulPerm
-          ? 'Peran atau akun Anda tidak memiliki izin mengisi nilai ekstrakurikuler.'
-          : 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.';
+        : 'Peran atau akun Anda tidak memiliki izin mengisi nilai ekstrakurikuler.';
 
     const payload: EkskulSheetResponse = {
       ekskul_id: ekskul.id,
@@ -5706,13 +5686,6 @@ export function createApiApp(): express.Express {
       }
       if (!hasPermission(user, pengaturan, 'ekskul.edit_own')) {
         res.status(403).json({error: 'Peran atau akun Anda tidak memiliki izin mengisi nilai ekstrakurikuler.'});
-        return;
-      }
-      if (!pengaturan.input_dibuka && !pengaturan.menu_rapor_aktif) {
-        res.status(403).json({
-          error: 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.',
-          locked: true,
-        });
         return;
       }
     }
@@ -5811,13 +5784,6 @@ export function createApiApp(): express.Express {
         res.status(403).json({error: 'Peran atau akun Anda tidak memiliki izin mengelola anggota ekstrakurikuler.'});
         return;
       }
-      if (!pengaturan.input_dibuka && !pengaturan.menu_rapor_aktif) {
-        res.status(403).json({
-          error: 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.',
-          locked: true,
-        });
-        return;
-      }
     }
 
     const targetNameNorm = ekskul.nama.trim().toLowerCase();
@@ -5903,13 +5869,6 @@ export function createApiApp(): express.Express {
       }
       if (!hasPermission(user, pengaturan, 'ekskul.edit_own')) {
         res.status(403).json({error: 'Peran atau akun Anda tidak memiliki izin mengelola anggota ekstrakurikuler.'});
-        return;
-      }
-      if (!pengaturan.input_dibuka && !pengaturan.menu_rapor_aktif) {
-        res.status(403).json({
-          error: 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.',
-          locked: true,
-        });
         return;
       }
     }
@@ -6013,13 +5972,6 @@ export function createApiApp(): express.Express {
       }
       if (!hasPermission(user, pengaturan, 'ekskul.edit_own')) {
         res.status(403).json({error: 'Peran atau akun Anda tidak memiliki izin mengelola anggota ekstrakurikuler.'});
-        return;
-      }
-      if (!pengaturan.input_dibuka && !pengaturan.menu_rapor_aktif) {
-        res.status(403).json({
-          error: 'Periode input nilai dan menu rapor saat ini ditutup oleh Admin.',
-          locked: true,
-        });
         return;
       }
     }

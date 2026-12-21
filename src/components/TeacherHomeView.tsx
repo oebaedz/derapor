@@ -504,10 +504,10 @@ export function TeacherHomeView({
               <span className="text-amber-700 font-semibold inline-flex items-center gap-1">
                 <Lock className="w-3.5 h-3.5" />
                 {user.kelas_wali
-                  ? `Input Utama Ditutup (Wali ${user.kelas_wali} dapat edit)`
-                  : (kanvasCards.length > 0 || ekskulCards.length > 0) && pengaturan.menu_rapor_aktif
-                    ? 'Input Mapel Ditutup (KANVAS & Ekskul Aktif)'
-                    : 'Input Utama Ditutup'}
+                  ? `Input RT/RPH Mapel Ditutup (Wali ${user.kelas_wali} dapat edit)`
+                  : kanvasCards.length > 0 || ekskulCards.length > 0
+                    ? 'Input RT/RPH Mapel Ditutup (KANVAS & Ekskul Aktif)'
+                    : 'Input RT/RPH Mapel Ditutup'}
               </span>
             )}
             {(!pengaturan.input_dibuka || !remidiDibuka || remidiDeadlineStatus.has_deadline) && (

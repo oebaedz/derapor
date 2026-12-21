@@ -2649,7 +2649,7 @@ export function AdminHubView({
                       <span>Input Nilai (RT & RPH)</span>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-600 leading-relaxed">
-                      Jika ditutup, guru hanya baca dan wali kelas dapat melengkapi nilai kelasnya.
+                      Khusus mapel: jika ditutup, guru hanya baca dan wali kelas dapat melengkapi nilai kelasnya. Program &amp; Ekstrakurikuler tetap dibuka.
                     </p>
                   </div>
                   <span
