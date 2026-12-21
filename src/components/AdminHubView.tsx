@@ -78,6 +78,7 @@ import type {
   UserRole,
 } from '../types';
 import {AdminEkskulPanel} from './AdminEkskulPanel';
+import {AdminEydPanel} from './AdminEydPanel';
 import {AdminImportPanel} from './AdminImportPanel';
 import {AdminKatrolPanel} from './AdminKatrolPanel';
 import {AdminProgramPanel} from './AdminProgramPanel';
@@ -3328,6 +3329,12 @@ export function AdminHubView({
             </button>
           )}
           </form>
+
+          <AdminEydPanel
+            pengaturan={pengaturan}
+            readOnly={readOnly}
+            onUpdated={onPengaturanChanged}
+          />
         </div>
       )}
 

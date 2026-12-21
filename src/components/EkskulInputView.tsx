@@ -19,6 +19,7 @@ import {apiFetch, apiFetchCached, getApiCache, invalidateApiCache} from '../lib/
 import {readNavViewState, writeViewState} from '../lib/viewStateCache';
 import type {EkskulSheetResponse, EkskulSheetStudentRow} from '../types';
 import {ConfirmDialog} from './ConfirmDialog';
+import {EydHint} from './EydHint';
 import {useToast} from './ToastProvider';
 
 interface Props {
@@ -711,16 +712,16 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
                       <label className="block text-[10px] font-medium text-slate-600 mb-1">
                         Keterangan <span className="text-red-600">*</span>
                       </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
+                      <div className="flex items-start gap-1.5">
+                        <textarea
+                          rows={3}
                           disabled={!data.can_edit}
                           value={d.keterangan}
                           onChange={(e) =>
                             updateRowDraft(r.siswa_id, {keterangan: e.target.value})
                           }
                           placeholder={`Catatan keaktifan ${data.ekskul_nama} (wajib diisi)...`}
-                          className={`flex-1 min-w-0 min-h-[38px] px-3 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
+                          className={`flex-1 min-w-0 min-h-[78px] px-3 py-2 rounded-lg border text-xs leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
                             d.predikat.trim() && !d.keterangan.trim()
                               ? 'border-red-400 bg-red-50/40'
                               : 'border-slate-200'
@@ -738,6 +739,13 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
                           </button>
                         )}
                       </div>
+                      <EydHint
+                        compact
+                        value={d.keterangan}
+                        config={data.pengaturan.eyd_config}
+                        disabled={!data.can_edit}
+                        onApplyFix={(fixed) => updateRowDraft(r.siswa_id, {keterangan: fixed})}
+                      />
                     </div>
                   </div>
                 );
@@ -752,7 +760,7 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
                     <th className="py-2.5 px-3 w-12 text-center">No</th>
                     <th className="py-2.5 px-3 min-w-[210px]">Siswa &amp; Kelas Asal</th>
                     <th className="py-2.5 px-3 w-52">Predikat</th>
-                    <th className="py-2.5 px-3 min-w-[300px]">Keterangan Partisipasi</th>
+                    <th className="py-2.5 px-3 min-w-[360px]">Keterangan Partisipasi</th>
                     {data.can_edit && <th className="py-2.5 px-3 w-28 text-right">Aksi</th>}
                   </tr>
                 </thead>
@@ -797,17 +805,17 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
                             ))}
                           </select>
                         </td>
-                        <td className="py-2 px-3">
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
+                        <td className="py-2 px-3 align-top">
+                          <div className="flex items-start gap-1.5">
+                            <textarea
+                              rows={3}
                               disabled={!data.can_edit}
                               value={d.keterangan}
                               onChange={(e) =>
                                 updateRowDraft(r.siswa_id, {keterangan: e.target.value})
                               }
                               placeholder={`Catatan keaktifan ${data.ekskul_nama} (wajib diisi)...`}
-                              className={`flex-1 min-w-0 min-h-[36px] px-3 rounded-lg border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
+                              className={`flex-1 min-w-0 min-h-[78px] px-3 py-2 rounded-lg border text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
                                 d.predikat.trim() && !d.keterangan.trim()
                                   ? 'border-red-400 bg-red-50/40'
                                   : 'border-slate-200'
@@ -825,6 +833,13 @@ export function EkskulInputView({ekskulId, navKey, onBack, onUnsavedChange}: Pro
                               </button>
                             )}
                           </div>
+                          <EydHint
+                            compact
+                            value={d.keterangan}
+                            config={data.pengaturan.eyd_config}
+                            disabled={!data.can_edit}
+                            onApplyFix={(fixed) => updateRowDraft(r.siswa_id, {keterangan: fixed})}
+                          />
                         </td>
                         {data.can_edit && (
                           <td className="py-2 px-3 text-right">

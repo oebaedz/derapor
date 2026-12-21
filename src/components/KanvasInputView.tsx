@@ -15,6 +15,7 @@ import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {convertNilaiToPredikat, normalizeKonversiConfig} from '../lib/programKonversi';
 import {readNavViewState, writeViewState} from '../lib/viewStateCache';
 import type {KanvasSheetResponse} from '../types';
+import {EydHint} from './EydHint';
 import {useToast} from './ToastProvider';
 
 interface Props {
@@ -555,16 +556,16 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
                       <label className="block text-[10px] font-medium text-slate-600 mb-1">
                         Keterangan Capaian <span className="text-red-600">*</span>
                       </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
+                      <div className="flex items-start gap-1.5">
+                        <textarea
+                          rows={3}
                           disabled={!data.can_edit}
                           value={d.keterangan}
                           onChange={(e) =>
                             updateRowDraft(r.siswa_id, {keterangan: e.target.value})
                           }
                           placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
-                          className={`flex-1 min-w-0 min-h-[38px] px-3 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
+                          className={`flex-1 min-w-0 min-h-[78px] px-3 py-2 rounded-lg border text-xs leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
                             d.predikat.trim() && !d.keterangan.trim()
                               ? 'border-red-400 bg-red-50/40'
                               : 'border-slate-200'
@@ -582,6 +583,13 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
                           </button>
                         )}
                       </div>
+                      <EydHint
+                        compact
+                        value={d.keterangan}
+                        config={data.pengaturan.eyd_config}
+                        disabled={!data.can_edit}
+                        onApplyFix={(fixed) => updateRowDraft(r.siswa_id, {keterangan: fixed})}
+                      />
                     </div>
                   </div>
                 );
@@ -597,7 +605,7 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
                     <th className="py-2.5 px-3 min-w-[210px]">Siswa &amp; Kelas Asal</th>
                     <th className="py-2.5 px-3 w-32 text-center">Nilai Angka</th>
                     <th className="py-2.5 px-3 w-48">Predikat</th>
-                    <th className="py-2.5 px-3 min-w-[300px]">Keterangan Capaian</th>
+                    <th className="py-2.5 px-3 min-w-[360px]">Keterangan Capaian</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
@@ -665,17 +673,17 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
                             </select>
                           )}
                         </td>
-                        <td className="py-2 px-3">
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
+                        <td className="py-2 px-3 align-top">
+                          <div className="flex items-start gap-1.5">
+                            <textarea
+                              rows={3}
                               disabled={!data.can_edit}
                               value={d.keterangan}
                               onChange={(e) =>
                                 updateRowDraft(r.siswa_id, {keterangan: e.target.value})
                               }
                               placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
-                              className={`flex-1 min-w-0 min-h-[36px] px-3 rounded-lg border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
+                              className={`flex-1 min-w-0 min-h-[78px] px-3 py-2 rounded-lg border text-xs sm:text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
                                 d.predikat.trim() && !d.keterangan.trim()
                                   ? 'border-red-400 bg-red-50/40'
                                   : 'border-slate-200'
@@ -693,6 +701,13 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
                               </button>
                             )}
                           </div>
+                          <EydHint
+                            compact
+                            value={d.keterangan}
+                            config={data.pengaturan.eyd_config}
+                            disabled={!data.can_edit}
+                            onApplyFix={(fixed) => updateRowDraft(r.siswa_id, {keterangan: fixed})}
+                          />
                         </td>
                       </tr>
                     );

@@ -24,6 +24,7 @@ import type {
   RaporCapaianMapelItem,
   TujuanPembelajaranItem,
 } from '../types';
+import {EydHint} from './EydHint';
 import {useToast} from './ToastProvider';
 
 interface Props {
@@ -1163,17 +1164,23 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
                   {/* Final Narrative Textarea */}
                   <div>
                     <textarea
-                      rows={2}
+                      rows={3}
                       disabled={!canEdit}
                       required
                       value={row.deskripsi_capaian}
                       onChange={(e) => handleManualDeskripsiChange(s.siswa_id, e.target.value)}
-                      placeholder="Deskripsi capaian wajib diisi (mis. Menunjukkan penguasaan yang baik dalam ...)"
-                      className={`w-full px-3 py-2 rounded-xl border text-xs sm:text-sm text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:bg-slate-100 ${
+                      placeholder="Deskripsi capaian wajib diisi (mis. Siswa menunjukkan penguasaan yang baik dalam ...)"
+                      className={`w-full min-h-[82px] px-3 py-2 rounded-xl border text-xs sm:text-sm text-slate-800 leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:bg-slate-100 ${
                         canEdit && row.deskripsi_capaian.trim().length === 0
                           ? 'border-amber-300 bg-amber-50/20'
                           : 'border-slate-200'
                       }`}
+                    />
+                    <EydHint
+                      value={row.deskripsi_capaian}
+                      config={data?.pengaturan?.eyd_config}
+                      disabled={!canEdit}
+                      onApplyFix={(fixed) => handleManualDeskripsiChange(s.siswa_id, fixed)}
                     />
                   </div>
                 </div>

@@ -23,6 +23,7 @@ import type {
   WahaLogItem,
 } from '../src/types.js';
 import {normalizeKonversiConfig} from '../src/lib/programKonversi.js';
+import {normalizeEydConfig} from '../src/lib/eydChecker.js';
 import {
   normalizeAccountOverride,
   normalizeRoleAccessMatrix,
@@ -161,6 +162,9 @@ function normalizePengaturanRow(
   const hasTampilkanKatrolColumn = Boolean(
     row && Object.prototype.hasOwnProperty.call(row, 'tampilkan_katrol_guru')
   );
+  const hasEydConfigColumn = Boolean(
+    row && Object.prototype.hasOwnProperty.call(row, 'eyd_config')
+  );
   return {
     id: 1,
     input_dibuka: row?.input_dibuka ?? true,
@@ -174,6 +178,8 @@ function normalizePengaturanRow(
     template_massal_aktif: row?.template_massal_aktif ?? false,
     tampilkan_katrol_guru: row?.tampilkan_katrol_guru ?? false,
     tampilkan_katrol_guru_migration_required: Boolean(row && !hasTampilkanKatrolColumn),
+    eyd_config: normalizeEydConfig(row?.eyd_config),
+    eyd_config_migration_required: Boolean(row && !hasEydConfigColumn),
     nama_sekolah: row?.nama_sekolah || 'SMP Darul Lughah Wal Karomah',
     judul_sumatif: row?.judul_sumatif || 'Asesmen Sumatif Akhir Semester',
     nama_app: row?.nama_app || 'Nilai Sumatif',
@@ -252,6 +258,11 @@ export async function dbUpdatePengaturan(updates: Partial<PengaturanData>): Prom
       if (error.message.toLowerCase().includes('tampilkan_katrol_guru')) {
         throw new Error(
           'Kolom tampilkan_katrol_guru belum ada di database. Silakan jalankan supabase/migrations/20261220_saklar_tampilkan_katrol_guru.sql di Supabase SQL Editor.'
+        );
+      }
+      if (error.message.toLowerCase().includes('eyd_config')) {
+        throw new Error(
+          'Kolom eyd_config belum ada di database. Silakan jalankan supabase/migrations/20261221_eyd_config.sql di Supabase SQL Editor.'
         );
       }
       if (error.message.toLowerCase().includes('deadline_remidi')) {

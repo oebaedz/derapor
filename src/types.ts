@@ -129,6 +129,26 @@ export interface WahaGroupItem {
   kelas?: string;
 }
 
+export interface EydCorrectionRule {
+  salah: string;
+  benar: string;
+}
+
+export interface EydConfig {
+  aktif: boolean;
+  wajib_awalan_aktif: boolean;
+  awalan_subjek: string[];
+  cek_predikat_aktif: boolean;
+  kata_kerja_predikat: string[];
+  min_kata_aktif: boolean;
+  min_kata: number;
+  wajib_kapital_awal: boolean;
+  wajib_titik_akhir: boolean;
+  cek_ejaan_dasar: boolean;
+  koreksi_kustom: EydCorrectionRule[];
+  exclude_kata: string[];
+}
+
 export interface PengaturanData {
   id: number;
   input_dibuka: boolean;
@@ -142,6 +162,8 @@ export interface PengaturanData {
   template_massal_aktif?: boolean;
   tampilkan_katrol_guru?: boolean;
   tampilkan_katrol_guru_migration_required?: boolean;
+  eyd_config?: EydConfig;
+  eyd_config_migration_required?: boolean;
   nama_sekolah: string;
   judul_sumatif: string;
   nama_app: string;

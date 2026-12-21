@@ -51,6 +51,7 @@ import {
   normalizeDateInput,
   normalizeDeadlineInput,
 } from '../src/lib/deadline.js';
+import {normalizeEydConfig} from '../src/lib/eydChecker.js';
 import {
   applyKatrolNilai,
   computeEffectiveNilaiAkhir,
@@ -2580,6 +2581,9 @@ export function createApiApp(): express.Express {
         }
       }
       updates.konversi_program = normalized;
+    }
+    if (req.body?.eyd_config && typeof req.body.eyd_config === 'object') {
+      updates.eyd_config = normalizeEydConfig(req.body.eyd_config);
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'waha_groups')) {
       const rawGroups = req.body?.waha_groups;
