@@ -15,6 +15,7 @@ import {
   Lock,
   Plus,
   Printer,
+  RotateCcw,
   Save,
   ShieldCheck,
   Sparkles,
@@ -2929,13 +2930,13 @@ export function RaporWaliView({
                               {meta.nama}
                             </div>
 
-                            <div className="grid grid-cols-[1fr_auto] sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
+                            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto shrink-0">
                               <select
                                 disabled={readOnly}
                                 value={row.predikat}
                                 onChange={(e) => updateProfilRow({predikat: e.target.value})}
                                 aria-label={`Predikat ${meta.nama}`}
-                                className="w-full sm:w-auto min-h-[38px] sm:min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
+                                className="flex-1 min-w-[150px] sm:flex-none sm:w-auto min-h-[38px] sm:min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
                               >
                                 <option value="">-- Pilih Predikat --</option>
                                 {PROFIL_PREDIKAT_OPTIONS.map((opt) => (
@@ -2953,6 +2954,19 @@ export function RaporWaliView({
                                   className="min-h-[38px] sm:min-h-[36px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0 cursor-pointer"
                                 >
                                   Template
+                                </button>
+                              )}
+
+                              {!readOnly && row.deskripsi.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateProfilRow({deskripsi: ''})}
+                                  title="Kosongkan deskripsi dimensi ini"
+                                  aria-label={`Reset deskripsi ${meta.nama}`}
+                                  className="min-h-[38px] sm:min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:border-red-300 hover:bg-red-50 text-xs font-medium text-slate-600 hover:text-red-700 inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span className="hidden sm:inline">Reset</span>
                                 </button>
                               )}
                             </div>
@@ -3163,25 +3177,40 @@ export function RaporWaliView({
                               <label className="block text-xs font-medium text-slate-600 mb-1">
                                 Keterangan Capaian <span className="text-red-600">*</span>
                               </label>
-                              <input
-                                type="text"
-                                disabled={readOnly}
-                                value={draft.utamaKeterangan}
-                                onChange={(e) =>
-                                  updateDraft((prev) => ({
-                                    ...prev,
-                                    utamaKeterangan: e.target.value,
-                                  }))
-                                }
-                                placeholder="Deskripsi capaian wajib diisi..."
-                                className={`w-full min-h-[38px] px-3 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
-                                  draft.utamaProgram &&
-                                  (draft.utamaKelas.trim() || (currentKonversiInfo?.predikat ?? draft.utamaPredikat).trim()) &&
-                                  !draft.utamaKeterangan.trim()
-                                    ? 'border-red-400 bg-red-50/40'
-                                    : 'border-slate-200'
-                                }`}
-                              />
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  disabled={readOnly}
+                                  value={draft.utamaKeterangan}
+                                  onChange={(e) =>
+                                    updateDraft((prev) => ({
+                                      ...prev,
+                                      utamaKeterangan: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Deskripsi capaian wajib diisi..."
+                                  className={`flex-1 min-w-0 min-h-[38px] px-3 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                                    draft.utamaProgram &&
+                                    (draft.utamaKelas.trim() || (currentKonversiInfo?.predikat ?? draft.utamaPredikat).trim()) &&
+                                    !draft.utamaKeterangan.trim()
+                                      ? 'border-red-400 bg-red-50/40'
+                                      : 'border-slate-200'
+                                  }`}
+                                />
+                                {!readOnly && draft.utamaKeterangan.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateDraft((prev) => ({...prev, utamaKeterangan: ''}))
+                                    }
+                                    title="Kosongkan keterangan capaian"
+                                    aria-label="Reset keterangan program utama"
+                                    className="min-h-[38px] min-w-[38px] px-2 rounded-xl border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </div>
                         )}
@@ -3323,24 +3352,39 @@ export function RaporWaliView({
                                 <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                               </div>
                             ) : (
-                              <input
-                                type="text"
-                                disabled={readOnly}
-                                value={draft.kanvasKeterangan}
-                                onChange={(e) =>
-                                  updateDraft((prev) => ({
-                                    ...prev,
-                                    kanvasKeterangan: e.target.value,
-                                  }))
-                                }
-                                placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
-                                className={`w-full min-h-[38px] px-3 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
-                                  (draft.kanvasKelas.trim() || draft.kanvasPredikat.trim()) &&
-                                  !draft.kanvasKeterangan.trim()
-                                    ? 'border-red-400 bg-red-50/40'
-                                    : 'border-slate-200'
-                                }`}
-                              />
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  disabled={readOnly}
+                                  value={draft.kanvasKeterangan}
+                                  onChange={(e) =>
+                                    updateDraft((prev) => ({
+                                      ...prev,
+                                      kanvasKeterangan: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
+                                  className={`flex-1 min-w-0 min-h-[38px] px-3 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                                    (draft.kanvasKelas.trim() || draft.kanvasPredikat.trim()) &&
+                                    !draft.kanvasKeterangan.trim()
+                                      ? 'border-red-400 bg-red-50/40'
+                                      : 'border-slate-200'
+                                  }`}
+                                />
+                                {!readOnly && draft.kanvasKeterangan.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateDraft((prev) => ({...prev, kanvasKeterangan: ''}))
+                                    }
+                                    title="Kosongkan keterangan capaian KANVAS"
+                                    aria-label="Reset keterangan KANVAS"
+                                    className="min-h-[38px] min-w-[38px] px-2 rounded-xl border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </div>
                         </div>
@@ -3475,20 +3519,33 @@ export function RaporWaliView({
                                     <label className="block text-xs font-medium text-slate-600 mb-1">
                                       Keterangan {!isEkskulReadOnly && <span className="text-red-600">*</span>}
                                     </label>
-                                    <input
-                                      type="text"
-                                      disabled={isEkskulReadOnly}
-                                      value={row.keterangan}
-                                      onChange={(e) => updateEkskulRow({keterangan: e.target.value})}
-                                      placeholder={isEkskulReadOnly ? '—' : 'Deskripsi partisipasi (wajib diisi)...'}
-                                      className={`w-full min-h-[38px] px-3 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
-                                        !isEkskulReadOnly &&
-                                        (row.nama_ekskul.trim() || row.predikat.trim()) &&
-                                        !row.keterangan.trim()
-                                          ? 'border-red-400 bg-red-50/40'
-                                          : 'border-slate-200'
-                                      }`}
-                                    />
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="text"
+                                        disabled={isEkskulReadOnly}
+                                        value={row.keterangan}
+                                        onChange={(e) => updateEkskulRow({keterangan: e.target.value})}
+                                        placeholder={isEkskulReadOnly ? '—' : 'Deskripsi partisipasi (wajib diisi)...'}
+                                        className={`flex-1 min-w-0 min-h-[38px] px-3 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50 ${
+                                          !isEkskulReadOnly &&
+                                          (row.nama_ekskul.trim() || row.predikat.trim()) &&
+                                          !row.keterangan.trim()
+                                            ? 'border-red-400 bg-red-50/40'
+                                            : 'border-slate-200'
+                                        }`}
+                                      />
+                                      {!isEkskulReadOnly && row.keterangan.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => updateEkskulRow({keterangan: ''})}
+                                          title="Kosongkan keterangan ekskul"
+                                          aria-label={`Reset keterangan ekskul ${idx + 1}`}
+                                          className="min-h-[38px] min-w-[38px] px-2 rounded-xl border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                        >
+                                          <RotateCcw className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
 
                                   {!isEkskulReadOnly && (

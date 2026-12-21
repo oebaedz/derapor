@@ -11,6 +11,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Sparkles,
@@ -174,6 +175,11 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
   }, [data?.students, drafts, savedCapaianBySiswa]);
 
   const hasChanges = changedCapaianRows.length > 0;
+  const saveableCapaianRows = useMemo(
+    () => changedCapaianRows.filter((r) => r.deskripsi_capaian.trim().length > 0),
+    [changedCapaianRows]
+  );
+  const skippedIncompleteCount = changedCapaianRows.length - saveableCapaianRows.length;
 
   useEffect(() => {
     setDirty(hasChanges);
@@ -503,6 +509,21 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
         },
       };
     });
+    setDirty(true);
+  };
+
+  const handleResetDeskripsiRow = (siswaId: string) => {
+    if (!canEdit) return;
+    setDrafts((prev) => ({
+      ...prev,
+      [siswaId]: {
+        siswa_id: siswaId,
+        tp_tercapai_ids: [],
+        tp_bimbingan_ids: [],
+        deskripsi_capaian: '',
+      },
+    }));
+    setDirty(true);
   };
 
   const handleRegenerateSingleRow = (siswaId: string) => {
@@ -575,17 +596,13 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
 
   const handleSaveCapaian = async () => {
     if (!canEdit) return;
-    if (changedCapaianRows.length === 0) {
-      setDirty(false);
-      toast.info('Tidak ada perubahan capaian kompetensi untuk disimpan.');
-      return;
-    }
-    const emptyRow = changedCapaianRows.find((r) => r.deskripsi_capaian.trim().length === 0);
-    if (emptyRow) {
-      const targetStudent = students.find((s) => s.siswa_id === emptyRow.siswa_id);
-      toast.error(
-        `Deskripsi capaian kompetensi wajib diisi${targetStudent ? ` untuk ${targetStudent.nama}` : ''}.`
-      );
+    if (saveableCapaianRows.length === 0) {
+      if (changedCapaianRows.length > 0) {
+        toast.error('Isi minimal satu deskripsi capaian kompetensi sebelum menyimpan.');
+      } else {
+        setDirty(false);
+        toast.info('Tidak ada perubahan capaian kompetensi untuk disimpan.');
+      }
       return;
     }
     setSavingCapaian(true);
@@ -597,7 +614,7 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
           body: JSON.stringify({
             kelas,
             mapel_id: mapelId,
-            rows: changedCapaianRows,
+            rows: saveableCapaianRows,
           }),
         }
       );
@@ -611,8 +628,14 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
         }
         return {...prev, capaian_rows: Array.from(merged.values())};
       });
-      setDirty(false);
-      toast.success(`Capaian kompetensi untuk ${res.saved} siswa yang diubah berhasil disimpan.`);
+      setDirty(skippedIncompleteCount > 0);
+      if (skippedIncompleteCount > 0) {
+        toast.success(
+          `Capaian kompetensi ${res.saved} siswa disimpan. ${skippedIncompleteCount} siswa deskripsinya kosong (dilewati).`
+        );
+      } else {
+        toast.success(`Capaian kompetensi untuk ${res.saved} siswa yang diubah berhasil disimpan.`);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal menyimpan capaian kompetensi.');
     } finally {
@@ -1047,16 +1070,38 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
                       </div>
                     </div>
 
-                    {canEdit && tpList.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleRegenerateSingleRow(s.siswa_id)}
-                        className="self-start sm:self-center min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5 text-teal-700" />
-                        <span>Susun Kalimat</span>
-                      </button>
-                    )}
+                    {canEdit &&
+                      (tpList.length > 0 ||
+                        row.deskripsi_capaian.length > 0 ||
+                        row.tp_tercapai_ids.length > 0 ||
+                        row.tp_bimbingan_ids.length > 0) && (
+                        <div className="self-start sm:self-center flex items-center gap-1.5 shrink-0">
+                          {tpList.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRegenerateSingleRow(s.siswa_id)}
+                              className="min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5 text-teal-700" />
+                              <span>Susun Kalimat</span>
+                            </button>
+                          )}
+                          {(row.deskripsi_capaian.length > 0 ||
+                            row.tp_tercapai_ids.length > 0 ||
+                            row.tp_bimbingan_ids.length > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetDeskripsiRow(s.siswa_id)}
+                              title="Kosongkan deskripsi & pilihan TP siswa ini"
+                              aria-label={`Reset deskripsi ${s.nama}`}
+                              className="min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 hover:border-red-300 hover:bg-red-50 text-xs font-medium text-slate-600 hover:text-red-700 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Reset</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                   </div>
 
                   {/* TP Per-Student Selection Grid */}
@@ -1138,12 +1183,17 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
         )}
 
         {canEdit && filteredStudents.length > 0 && (
-          <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 flex justify-end">
+          <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-end gap-2">
+            {skippedIncompleteCount > 0 && (
+              <span className="text-[11px] text-amber-700 sm:mr-auto">
+                {skippedIncompleteCount} siswa dengan deskripsi kosong akan dilewati saat menyimpan.
+              </span>
+            )}
             <button
               type="button"
-              disabled={savingCapaian}
+              disabled={savingCapaian || saveableCapaianRows.length === 0}
               onClick={() => void handleSaveCapaian()}
-              className="w-full sm:w-auto min-h-[42px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+              className="w-full sm:w-auto min-h-[42px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
             >
               {savingCapaian ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -1153,8 +1203,8 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
               <span>
                 {savingCapaian
                   ? 'Menyimpan...'
-                  : dirty
-                    ? `Simpan Perubahan (${changedCapaianRows.length} Siswa)*`
+                  : saveableCapaianRows.length > 0
+                    ? `Simpan Perubahan (${saveableCapaianRows.length} Siswa)*`
                     : 'Simpan Capaian Kompetensi'}
               </span>
             </button>

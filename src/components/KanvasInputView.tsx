@@ -4,6 +4,7 @@ import {
   Award,
   CheckCircle2,
   Lock,
+  RotateCcw,
   Save,
   Search,
   Sparkles,
@@ -88,6 +89,16 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
     return result;
   }, [data?.rows, data?.pengaturan?.konversi_program, drafts]);
 
+  const saveableRows = useMemo(
+    () =>
+      changedRows.filter(
+        (r) =>
+          (r.predikat.length > 0 && r.keterangan.length > 0) ||
+          (r.predikat.length === 0 && r.keterangan.length === 0 && r.nilai_angka === null)
+      ),
+    [changedRows]
+  );
+  const skippedIncompleteCount = changedRows.length - saveableRows.length;
   const hasChanges = changedRows.length > 0;
   const hasUnsavedRef = useRef(false);
   useEffect(() => {
@@ -252,21 +263,13 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
 
   const handleSave = async () => {
     if (!data || !data.can_edit) return;
-    if (changedRows.length === 0) {
-      setDirty(false);
-      toast.info('Tidak ada perubahan nilai KANVAS untuk disimpan.');
-      return;
-    }
-    const incompleteRow = changedRows.find(
-      (r) =>
-        (r.predikat.length > 0 && r.keterangan.length === 0) ||
-        (r.predikat.length === 0 && r.keterangan.length > 0)
-    );
-    if (incompleteRow) {
-      const target = rows.find((item) => item.siswa_id === incompleteRow.siswa_id);
-      toast.error(
-        `Predikat dan keterangan capaian KANVAS wajib diisi lengkap${target ? ` untuk ${target.nama}` : ''}.`
-      );
+    if (saveableRows.length === 0) {
+      if (changedRows.length > 0) {
+        toast.error('Isi minimal satu siswa dengan predikat/nilai dan keterangan lengkap sebelum menyimpan.');
+      } else {
+        setDirty(false);
+        toast.info('Tidak ada perubahan nilai KANVAS untuk disimpan.');
+      }
       return;
     }
     setSaving(true);
@@ -278,7 +281,7 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
         method: 'PUT',
         body: JSON.stringify({
           program_kelas_id: data.program_kelas_id,
-          rows: changedRows,
+          rows: saveableRows,
         }),
       });
 
@@ -301,8 +304,14 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
             }
           : prev
       );
-      setDirty(false);
-      toast.success(`Nilai KANVAS untuk ${res.saved} siswa yang diubah berhasil disimpan.`);
+      setDirty(skippedIncompleteCount > 0);
+      if (skippedIncompleteCount > 0) {
+        toast.success(
+          `Nilai KANVAS ${res.saved} siswa disimpan. ${skippedIncompleteCount} siswa belum lengkap (dilewati).`
+        );
+      } else {
+        toast.success(`Nilai KANVAS untuk ${res.saved} siswa yang diubah berhasil disimpan.`);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal menyimpan nilai KANVAS.');
     } finally {
@@ -397,16 +406,21 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
             {data.can_edit && rows.length > 0 && (
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || saveableRows.length === 0}
                 onClick={() => void handleSave()}
-                className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                title={
+                  skippedIncompleteCount > 0 && saveableRows.length > 0
+                    ? `${skippedIncompleteCount} siswa belum lengkap akan dilewati`
+                    : undefined
+                }
+                className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
               >
                 <Save className="w-4 h-4" />
                 <span>
                   {saving
                     ? 'Menyimpan...'
-                    : hasChanges
-                      ? `Simpan Perubahan (${changedRows.length} Siswa)*`
+                    : saveableRows.length > 0
+                      ? `Simpan Perubahan (${saveableRows.length} Siswa)*`
                       : 'Simpan Nilai KANVAS'}
                 </span>
               </button>
@@ -541,20 +555,33 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
                       <label className="block text-[10px] font-medium text-slate-600 mb-1">
                         Keterangan Capaian <span className="text-red-600">*</span>
                       </label>
-                      <input
-                        type="text"
-                        disabled={!data.can_edit}
-                        value={d.keterangan}
-                        onChange={(e) =>
-                          updateRowDraft(r.siswa_id, {keterangan: e.target.value})
-                        }
-                        placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
-                        className={`w-full min-h-[38px] px-3 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
-                          d.predikat.trim() && !d.keterangan.trim()
-                            ? 'border-red-400 bg-red-50/40'
-                            : 'border-slate-200'
-                        }`}
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          disabled={!data.can_edit}
+                          value={d.keterangan}
+                          onChange={(e) =>
+                            updateRowDraft(r.siswa_id, {keterangan: e.target.value})
+                          }
+                          placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
+                          className={`flex-1 min-w-0 min-h-[38px] px-3 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
+                            d.predikat.trim() && !d.keterangan.trim()
+                              ? 'border-red-400 bg-red-50/40'
+                              : 'border-slate-200'
+                          }`}
+                        />
+                        {data.can_edit && d.keterangan.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateRowDraft(r.siswa_id, {keterangan: ''})}
+                            title="Kosongkan keterangan"
+                            aria-label={`Reset keterangan ${r.nama}`}
+                            className="min-h-[38px] min-w-[38px] px-2 rounded-lg border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -639,20 +666,33 @@ export function KanvasInputView({programKelasId, navKey, onBack, onUnsavedChange
                           )}
                         </td>
                         <td className="py-2 px-3">
-                          <input
-                            type="text"
-                            disabled={!data.can_edit}
-                            value={d.keterangan}
-                            onChange={(e) =>
-                              updateRowDraft(r.siswa_id, {keterangan: e.target.value})
-                            }
-                            placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
-                            className={`w-full min-h-[36px] px-3 rounded-lg border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
-                              d.predikat.trim() && !d.keterangan.trim()
-                                ? 'border-red-400 bg-red-50/40'
-                                : 'border-slate-200'
-                            }`}
-                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              disabled={!data.can_edit}
+                              value={d.keterangan}
+                              onChange={(e) =>
+                                updateRowDraft(r.siswa_id, {keterangan: e.target.value})
+                              }
+                              placeholder="Deskripsi capaian KANVAS (wajib diisi)..."
+                              className={`flex-1 min-w-0 min-h-[36px] px-3 rounded-lg border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 ${
+                                d.predikat.trim() && !d.keterangan.trim()
+                                  ? 'border-red-400 bg-red-50/40'
+                                  : 'border-slate-200'
+                              }`}
+                            />
+                            {data.can_edit && d.keterangan.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => updateRowDraft(r.siswa_id, {keterangan: ''})}
+                                title="Kosongkan keterangan"
+                                aria-label={`Reset keterangan ${r.nama}`}
+                                className="min-h-[36px] min-w-[36px] px-2 rounded-lg border border-slate-200 hover:border-red-300 hover:bg-red-50 text-slate-500 hover:text-red-700 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
