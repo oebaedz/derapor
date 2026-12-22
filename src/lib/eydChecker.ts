@@ -117,7 +117,7 @@ export const DEFAULT_EYD_CATATAN_WALI_CONFIG: EydCatatanWaliConfig = {
 export const DEFAULT_EYD_CONFIG: EydConfig = {
   aktif: true,
   wajib_awalan_aktif: true,
-  awalan_subjek: ['Siswa'],
+  awalan_subjek: ['Murid'],
   cek_predikat_aktif: true,
   kata_kerja_predikat: [...DEFAULT_EYD_PREDIKAT_LIST],
   min_kata_aktif: true,
@@ -388,7 +388,7 @@ const COMMON_LOWERCASE_WORDS = new Set<string>([
   'rajin', 'kompak', 'kooperatif', 'inovatif', 'produktif', 'positif', 'optimal', 'maksimal',
   'minimal', 'signifikan', 'konsisten', 'rutin', 'sungguh-sungguh', 'masing-masing',
   'teman-teman', 'tugas-tugas', 'kegiatan-kegiatan', 'sehari-hari', 'baik-baik', 'kadang-kadang',
-  'siswa', 'kelas', 'sekolah', 'rumah', 'kegiatan', 'materi', 'tugas', 'pembelajaran',
+  'siswa', 'murid', 'kelas', 'sekolah', 'rumah', 'kegiatan', 'materi', 'tugas', 'pembelajaran',
   'pelajaran', 'latihan', 'praktik', 'sikap', 'keterampilan', 'pengetahuan', 'kemampuan',
   'pemahaman', 'penguasaan', 'hasil', 'karya', 'proyek', 'semangat', 'nilai', 'capaian',
   'perkembangan', 'bimbingan', 'pendampingan', 'arahan', 'instruksi', 'aturan', 'waktu',
@@ -809,10 +809,10 @@ export function checkEydText(
   // Unmask before checking subject prefix & predicate & word count so excluded words are visible
   let finalText = unmaskExcludedTerms(working, tokens).trim();
 
-  // 4. Required Subject Prefix check (e.g. "Siswa ...")
+  // 4. Required Subject Prefix check (e.g. "Murid ...")
   if (config.wajib_awalan_aktif && config.awalan_subjek.length > 0) {
     const startsWithAllowed = config.awalan_subjek.some((prefix) => {
-      const regex = new RegExp(`^${escapeRegExp(prefix)}(?![\\p{L}\\p{N}])`, 'iu');
+      const regex = new RegExp(`^${escapeRegExp(prefix)}(?![\\p{L}\\p{N}-])`, 'iu');
       return regex.test(finalText);
     });
     if (!startsWithAllowed) {
@@ -824,21 +824,45 @@ export function checkEydText(
               .slice(0, 3)
               .map((p) => `"${p}"`)
               .join(' / ');
-      issues.push({
-        code: 'prefix',
-        message: `Awal kalimat sebaiknya diawali ${allowedLabel}.`,
-        fixable: true,
-      });
 
-      const firstWord = finalText.split(/\s+/)[0]?.replace(/^["'(]+|[,.;:!?)"']+$/g, '') || '';
-      const isFirstWordExcluded =
-        excludeSet.has(firstWord.toLowerCase()) ||
-        (firstWord.length >= 2 && firstWord === firstWord.toUpperCase() && /[\p{L}]/u.test(firstWord));
-      const adjustedRest =
-        finalText.length > 0 && !isFirstWordExcluded
-          ? finalText[0].toLowerCase() + finalText.slice(1)
-          : finalText;
-      finalText = `${preferred} ${adjustedRest}`.trim();
+      // Replace common legacy subject prefixes (longest first) instead of prepending e.g. "Murid siswa ..."
+      const legacyPrefixes = ['peserta didik', 'siswa', 'ananda', 'murid'];
+      let replacedLegacy: string | null = null;
+      for (const candidate of legacyPrefixes) {
+        if (config.awalan_subjek.some((p) => p.toLowerCase() === candidate)) continue;
+        const legacyRegex = new RegExp(`^(${escapeRegExp(candidate)})(?![\\p{L}\\p{N}-])`, 'iu');
+        const match = finalText.match(legacyRegex);
+        if (match) {
+          replacedLegacy = match[1];
+          const rest = finalText.slice(match[0].length);
+          finalText = `${preferred}${rest}`.trim();
+          break;
+        }
+      }
+
+      if (replacedLegacy) {
+        issues.push({
+          code: 'prefix',
+          message: `Awal kalimat sebaiknya diawali ${allowedLabel} (ganti "${replacedLegacy}").`,
+          fixable: true,
+        });
+      } else {
+        issues.push({
+          code: 'prefix',
+          message: `Awal kalimat sebaiknya diawali ${allowedLabel}.`,
+          fixable: true,
+        });
+
+        const firstWord = finalText.split(/\s+/)[0]?.replace(/^["'(]+|[,.;:!?)"']+$/g, '') || '';
+        const isFirstWordExcluded =
+          excludeSet.has(firstWord.toLowerCase()) ||
+          (firstWord.length >= 2 && firstWord === firstWord.toUpperCase() && /[\p{L}]/u.test(firstWord));
+        const adjustedRest =
+          finalText.length > 0 && !isFirstWordExcluded
+            ? finalText[0].toLowerCase() + finalText.slice(1)
+            : finalText;
+        finalText = `${preferred} ${adjustedRest}`.trim();
+      }
     }
   }
 

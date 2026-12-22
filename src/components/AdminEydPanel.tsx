@@ -295,7 +295,7 @@ export function AdminEydPanel({pengaturan, readOnly, onUpdated}: Props) {
                 <div className="text-xs">
                   <div className="font-semibold text-slate-900">Wajib awalan subjek</div>
                   <div className="text-[11px] text-slate-500">
-                    Mis. diawali &ldquo;{config.awalan_subjek[0] || 'Siswa'} ...&rdquo;
+                    Mis. diawali &ldquo;{config.awalan_subjek[0] || 'Murid'} ...&rdquo;
                   </div>
                 </div>
               </label>
@@ -412,7 +412,7 @@ export function AdminEydPanel({pengaturan, readOnly, onUpdated}: Props) {
                   Awalan / Subjek yang Diperbolehkan
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Item pertama dipakai otomatis saat klik &ldquo;Rapikan&rdquo;.
+                  Item pertama dipakai otomatis saat klik &ldquo;Rapikan&rdquo; (otomatis mengganti awalan lama seperti &ldquo;Siswa&rdquo;, &ldquo;Peserta didik&rdquo;, atau &ldquo;Ananda&rdquo;).
                 </p>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -536,7 +536,7 @@ export function AdminEydPanel({pengaturan, readOnly, onUpdated}: Props) {
             {/* Catatan Wali Kelas header toggle */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-teal-50/40 border border-teal-200/80">
               <p className="text-[11px] sm:text-xs text-teal-950">
-                Mode khusus <strong>Catatan Wali Kelas</strong>: bawaan tidak mewajibkan awalan &ldquo;Siswa&rdquo;, memperbolehkan tanda seru (!), dan memeriksa kata perintah/saran/motivasi.
+                Mode khusus <strong>Catatan Wali Kelas</strong>: bawaan tidak mewajibkan awalan &ldquo;Murid&rdquo;, memperbolehkan tanda seru (!), dan memeriksa kata perintah/saran/motivasi.
               </p>
               <label className="inline-flex items-center gap-2 shrink-0 cursor-pointer select-none">
                 <input

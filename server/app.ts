@@ -7037,10 +7037,9 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    if (validRows.some((r: {deskripsi_capaian: string}) => r.deskripsi_capaian.trim().length === 0)) {
-      res.status(400).json({error: 'Seluruh deskripsi capaian kompetensi wajib diisi.'});
-      return;
-    }
+    const clearedCount = validRows.filter(
+      (r: {deskripsi_capaian: string}) => r.deskripsi_capaian.trim().length === 0
+    ).length;
 
     const saved = await dbBatchSaveRaporCapaianMapel({
       mapelId,
@@ -7057,8 +7056,13 @@ export function createApiApp(): express.Express {
       kelas,
       mapel_id: mapel.id,
       mapel_nama: mapel.nama,
-      ringkasan: `Menyimpan capaian kompetensi ${mapel.nama} untuk ${saved.length} siswa (Kelas ${kelas})`,
-      detail: {saved_count: saved.length},
+      ringkasan:
+        clearedCount > 0 && clearedCount === saved.length
+          ? `Mengosongkan capaian kompetensi ${mapel.nama} untuk ${clearedCount} siswa (Kelas ${kelas})`
+          : clearedCount > 0
+            ? `Menyimpan capaian kompetensi ${mapel.nama} untuk ${saved.length} siswa (${clearedCount} dikosongkan) di Kelas ${kelas}`
+            : `Menyimpan capaian kompetensi ${mapel.nama} untuk ${saved.length} siswa (Kelas ${kelas})`,
+      detail: {saved_count: saved.length, cleared_count: clearedCount},
     });
 
     res.json({saved: saved.length, rows: saved});
