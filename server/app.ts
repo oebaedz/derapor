@@ -2449,6 +2449,81 @@ export function createApiApp(): express.Express {
     });
   });
 
+  app.get('/api/kelengkapan/tp-detail', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const kelas = String(req.query.kelas || '').trim();
+    const mapelId = String(req.query.mapelId || '').trim();
+
+    if (!kelas || !mapelId) {
+      res.status(400).json({error: 'Parameter kelas dan mapelId wajib diisi.'});
+      return;
+    }
+
+    const pengaturan = await dbGetPengaturan();
+    const hasMonitoringAll = hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
+    const isOwnWaliKelas = Boolean(user.kelas_wali && user.kelas_wali === kelas);
+
+    if (!hasMonitoringAll && !isOwnWaliKelas) {
+      res.status(403).json({error: 'Anda tidak memiliki akses untuk memantau kelas ini.'});
+      return;
+    }
+
+    const mapel = await dbGetMapelById(mapelId);
+    if (!mapel) {
+      res.status(404).json({error: 'Mata pelajaran tidak ditemukan.'});
+      return;
+    }
+
+    const [studentBundle, tpRes] = await Promise.all([
+      dbListSiswaIdentitas(kelas, true),
+      dbListTujuanPembelajaran({kelas, mapelId, activeOnly: true}),
+    ]);
+
+    const siswaIds = studentBundle.rows.map((s) => s.id);
+    const capaianRes = await dbListRaporCapaianMapel({siswaIds, mapelId});
+
+    const filledIds = new Set<string>();
+    for (const c of capaianRes.rows) {
+      if ((c.deskripsi_capaian || '').trim().length > 0) {
+        filledIds.add(c.siswa_id);
+      }
+    }
+
+    const kosongStudents: Array<{siswa_id: string; nama: string; nisn: string}> = [];
+    const terisiStudents: Array<{siswa_id: string; nama: string; nisn: string}> = [];
+    for (const s of studentBundle.rows) {
+      const entry = {
+        siswa_id: s.id,
+        nama: s.nama,
+        nisn: s.nisn || '',
+      };
+      if (filledIds.has(s.id)) {
+        terisiStudents.push(entry);
+      } else {
+        kosongStudents.push(entry);
+      }
+    }
+
+    res.json({
+      kelas,
+      mapel: {
+        id: mapel.id,
+        nama: mapel.nama,
+        hanya_sas: mapel.hanya_sas,
+      },
+      tp_list: tpRes.rows.map((tp) => ({
+        id: tp.id,
+        urutan: tp.urutan,
+        deskripsi: tp.deskripsi,
+      })),
+      total_siswa: studentBundle.rows.length,
+      terisi_count: terisiStudents.length,
+      kosong_students: kosongStudents,
+      terisi_students: terisiStudents,
+      migration_required: tpRes.migration_required || capaianRes.migration_required,
+    });
+  });
+
   // ================== ADMIN ROUTES ==================
 
   app.patch('/api/admin/pengaturan', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {

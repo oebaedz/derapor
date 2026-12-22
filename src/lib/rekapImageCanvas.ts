@@ -941,3 +941,294 @@ export function generateRemidiGuruRekapPng({
   return canvas.toDataURL('image/png');
 }
 
+export interface TpCapaianImageInput {
+  kelas: string;
+  pengaturan: PengaturanData;
+  cells: CompletenessCell[];
+  waliNama?: string;
+}
+
+export function generateTpCapaianRekapPng({
+  kelas,
+  pengaturan,
+  cells,
+  waliNama,
+}: TpCapaianImageInput): string {
+  const logicalWidth = 920;
+  const padX = 32;
+  const headerH = 128;
+  const summaryH = 88;
+  const tableHeaderH = 40;
+  const rowH = 42;
+  const footerH = 48;
+
+  const rows = cells.filter(
+    (c) => !c.hanya_sas || (c.tp_count ?? 0) > 0 || (c.capaian_terisi ?? 0) > 0
+  );
+  const totalHeight =
+    headerH + 20 + summaryH + 20 + tableHeaderH + Math.max(rows.length, 1) * rowH + footerH + 20;
+
+  const scale = 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = logicalWidth * scale;
+  canvas.height = totalHeight * scale;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  ctx.scale(scale, scale);
+
+  const fontSans = '"Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif';
+  const fontMono = '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
+
+  // Page Background
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, logicalWidth, totalHeight);
+
+  // Header Band
+  ctx.fillStyle = '#0f766e';
+  ctx.fillRect(0, 0, logicalWidth, headerH);
+  ctx.fillStyle = '#115e59';
+  ctx.fillRect(0, headerH - 6, logicalWidth, 6);
+
+  ctx.fillStyle = '#ccfbf1';
+  ctx.font = `600 13px ${fontSans}`;
+  ctx.fillText(
+    fitText(ctx, (pengaturan.nama_sekolah || 'Sekolah').toUpperCase(), 620),
+    padX,
+    34
+  );
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `700 24px ${fontSans}`;
+  ctx.fillText(`REKAP TP & CAPAIAN KOMPETENSI — KELAS ${kelas}`, padX, 68);
+
+  const semesterLabel = [pengaturan.semester, pengaturan.tahun_ajaran].filter(Boolean).join(' ');
+  const totalSiswa = rows[0]?.total_siswa ?? cells[0]?.total_siswa ?? 0;
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = `500 13px ${fontSans}`;
+  ctx.fillText(
+    fitText(
+      ctx,
+      `${pengaturan.judul_sumatif}${semesterLabel ? ` · ${semesterLabel}` : ''} · ${totalSiswa} Siswa`,
+      600
+    ),
+    padX,
+    96
+  );
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ccfbf1';
+  ctx.font = `600 12px ${fontSans}`;
+  if (waliNama) {
+    ctx.fillText(fitText(ctx, `Wali Kelas: ${waliNama}`, 250), logicalWidth - padX, 36);
+  }
+  ctx.fillStyle = '#f1f5f9';
+  ctx.font = `500 12px ${fontMono}`;
+  ctx.fillText(formatNowWib(), logicalWidth - padX, 96);
+  ctx.textAlign = 'left';
+
+  // KPI calculations
+  const totalMapel = rows.length;
+  let lengkapCount = 0;
+  let belumAdaTpCount = 0;
+  let totalTarget = 0;
+  let totalDone = 0;
+  let totalKosong = 0;
+
+  for (const r of rows) {
+    const tpCount = r.tp_count ?? 0;
+    const capDone = r.capaian_terisi ?? 0;
+    const sisa = Math.max(0, r.total_siswa - capDone);
+    totalTarget += r.total_siswa;
+    totalDone += Math.min(r.total_siswa, capDone);
+    totalKosong += sisa;
+    if (tpCount === 0 && sisa > 0) belumAdaTpCount++;
+    if (r.total_siswa > 0 && capDone >= r.total_siswa) lengkapCount++;
+  }
+
+  const pct = totalTarget > 0 ? Math.round((totalDone / totalTarget) * 100) : 0;
+
+  const kpis = [
+    {
+      label: 'Mapel Lengkap',
+      value: `${lengkapCount}/${totalMapel}`,
+      accent: lengkapCount === totalMapel && totalMapel > 0 ? '#047857' : '#0f172a',
+    },
+    {
+      label: 'Belum Ada TP',
+      value: String(belumAdaTpCount),
+      accent: belumAdaTpCount > 0 ? '#be123c' : '#047857',
+    },
+    {
+      label: 'Capaian Terisi',
+      value: `${pct}%`,
+      accent: pct === 100 ? '#047857' : '#0f766e',
+    },
+    {
+      label: 'Sisa Kosong',
+      value: String(totalKosong),
+      accent: totalKosong > 0 ? '#b45309' : '#047857',
+    },
+  ];
+
+  const kpiY = headerH + 20;
+  const kpiGap = 14;
+  const kpiW = (logicalWidth - padX * 2 - kpiGap * (kpis.length - 1)) / kpis.length;
+
+  kpis.forEach((k, idx) => {
+    const kx = padX + idx * (kpiW + kpiGap);
+    ctx.fillStyle = '#ffffff';
+    drawRoundRect(ctx, kx, kpiY, kpiW, summaryH, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#64748b';
+    ctx.font = `600 12px ${fontSans}`;
+    ctx.fillText(k.label, kx + 16, kpiY + 30);
+
+    ctx.fillStyle = k.accent;
+    ctx.font = `700 26px ${fontMono}`;
+    ctx.fillText(k.value, kx + 16, kpiY + 66);
+  });
+
+  // Table Container
+  const tableY = kpiY + summaryH + 20;
+  const tableW = logicalWidth - padX * 2;
+  const tableBodyH = Math.max(rows.length, 1) * rowH;
+  const tableTotalH = tableHeaderH + tableBodyH;
+
+  ctx.fillStyle = '#ffffff';
+  drawRoundRect(ctx, padX, tableY, tableW, tableTotalH, 12);
+  ctx.fill();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.save();
+  drawRoundRect(ctx, padX, tableY, tableW, tableHeaderH, 12);
+  ctx.clip();
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(padX, tableY, tableW, tableHeaderH);
+  ctx.restore();
+
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.beginPath();
+  ctx.moveTo(padX, tableY + tableHeaderH);
+  ctx.lineTo(padX + tableW, tableY + tableHeaderH);
+  ctx.stroke();
+
+  const colNo = padX + 16;
+  const colMapel = padX + 50;
+  const colGuru = padX + 295;
+  const colTp = padX + 585;
+  const colCap = padX + 675;
+  const colStatus = padX + tableW - 16;
+
+  ctx.fillStyle = '#475569';
+  ctx.font = `700 12px ${fontSans}`;
+  const thBaseY = tableY + 25;
+  ctx.fillText('No', colNo, thBaseY);
+  ctx.fillText('Mata Pelajaran', colMapel, thBaseY);
+  ctx.fillText('Guru Pengampu', colGuru, thBaseY);
+  ctx.textAlign = 'center';
+  ctx.fillText('Jml TP', colTp, thBaseY);
+  ctx.fillText('Capaian', colCap, thBaseY);
+  ctx.textAlign = 'right';
+  ctx.fillText('Status TP', colStatus, thBaseY);
+  ctx.textAlign = 'left';
+
+  if (rows.length === 0) {
+    ctx.fillStyle = '#64748b';
+    ctx.font = `500 13px ${fontSans}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      'Belum ada mata pelajaran aktif yang memerlukan TP & Capaian.',
+      padX + tableW / 2,
+      tableY + tableHeaderH + 26
+    );
+    ctx.textAlign = 'left';
+  } else {
+    rows.forEach((r, idx) => {
+      const ry = tableY + tableHeaderH + idx * rowH;
+      if (idx % 2 === 1) {
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(padX + 1, ry, tableW - 2, rowH);
+      }
+      if (idx > 0) {
+        ctx.strokeStyle = '#f1f5f9';
+        ctx.beginPath();
+        ctx.moveTo(padX, ry);
+        ctx.lineTo(padX + tableW, ry);
+        ctx.stroke();
+      }
+
+      const textY = ry + 26;
+      const tpCount = r.tp_count ?? 0;
+      const capDone = r.capaian_terisi ?? 0;
+      const sisa = Math.max(0, r.total_siswa - capDone);
+      const isLengkap = r.total_siswa > 0 && capDone >= r.total_siswa;
+      const isNoTp = tpCount === 0 && sisa > 0;
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = `600 12px ${fontMono}`;
+      ctx.fillText(String(idx + 1), colNo, textY);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = `700 13px ${fontSans}`;
+      ctx.fillText(fitText(ctx, r.mapel_nama, 235), colMapel, textY);
+
+      const guruLabel =
+        r.guru_names.length > 0 ? r.guru_names.join(', ') : 'Belum dipetakan';
+      ctx.fillStyle = r.guru_names.length > 0 ? '#475569' : '#b45309';
+      ctx.font = `500 12px ${fontSans}`;
+      ctx.fillText(fitText(ctx, guruLabel, 240), colGuru, textY);
+
+      ctx.textAlign = 'center';
+      ctx.font = `700 12px ${fontMono}`;
+      ctx.fillStyle = tpCount > 0 ? '#0f172a' : '#be123c';
+      ctx.fillText(`${tpCount} TP`, colTp, textY);
+
+      ctx.fillStyle = isLengkap ? '#047857' : '#b45309';
+      ctx.fillText(`${capDone}/${r.total_siswa}`, colCap, textY);
+
+      const badgeText = isLengkap ? 'Lengkap' : isNoTp ? 'Belum Ada TP' : `Kurang ${sisa}`;
+      const badgeW = 104;
+      const badgeH = 24;
+      const badgeX = colStatus - badgeW;
+      const badgeY = ry + (rowH - badgeH) / 2;
+
+      ctx.fillStyle = isLengkap ? '#ecfdf5' : isNoTp ? '#fff1f2' : '#fffbeb';
+      drawRoundRect(ctx, badgeX, badgeY, badgeW, badgeH, 6);
+      ctx.fill();
+      ctx.strokeStyle = isLengkap ? '#a7f3d0' : isNoTp ? '#fecdd3' : '#fde68a';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = isLengkap ? '#047857' : isNoTp ? '#be123c' : '#b45309';
+      ctx.font = `700 11px ${fontSans}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(badgeText, badgeX + badgeW / 2, ry + 25);
+      ctx.textAlign = 'left';
+    });
+  }
+
+  // Footer
+  const footerY = tableY + tableTotalH + 28;
+  ctx.fillStyle = '#64748b';
+  ctx.font = `500 11px ${fontSans}`;
+  ctx.fillText(
+    `${pengaturan.nama_app || 'Nilai Sumatif'} · ${pengaturan.nama_sekolah}`,
+    padX,
+    footerY
+  );
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    'Laporan otomatis progres TP & capaian kompetensi kelas (tanpa data siswa individual)',
+    logicalWidth - padX,
+    footerY
+  );
+  ctx.textAlign = 'left';
+
+  return canvas.toDataURL('image/png');
+}

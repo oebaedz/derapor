@@ -477,7 +477,11 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
       });
       await reloadFresh(dirtyRef.current);
       if (res.copied > 0) {
-        toast.success(`${res.copied} TP berhasil disalin dari Kelas ${copySourceKelas}.`);
+        toast.success(
+          res.skipped > 0
+            ? `${res.copied} TP berhasil disalin dari Kelas ${copySourceKelas} (${res.skipped} dilewati karena sudah ada/duplikat).`
+            : `${res.copied} TP berhasil disalin dari Kelas ${copySourceKelas}.`
+        );
       } else {
         toast.info('Semua TP dari kelas tersebut sudah ada di daftar.');
       }

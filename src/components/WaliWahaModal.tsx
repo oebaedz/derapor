@@ -15,6 +15,7 @@ import {
   generateKelengkapanRekapPng,
   generateRemidiGuruRekapPng,
   generateRemidiRekapPng,
+  generateTpCapaianRekapPng,
   type RemidiGuruSummaryRow,
 } from '../lib/rekapImageCanvas';
 import type {
@@ -30,7 +31,8 @@ import type {
 import {useToast} from './ToastProvider';
 
 export type WaliWahaModalMode = 'reminder' | 'image';
-export type RekapImageTemplate = 'kelengkapan' | 'remidi' | 'remidi_guru';
+export type RekapImageTemplate = 'kelengkapan' | 'tp_capaian' | 'remidi' | 'remidi_guru';
+export type WaliReminderScope = 'all' | 'tp_only' | 'rt_rph_only';
 
 interface ReminderSendResult {
   penerima_id: string | null;
@@ -44,6 +46,7 @@ interface Props {
   open: boolean;
   initialMode: WaliWahaModalMode;
   initialImageTemplate?: RekapImageTemplate;
+  initialReminderScope?: WaliReminderScope;
   kelas: string;
   user: SessionUser;
   pengaturan?: PengaturanData;
@@ -94,6 +97,7 @@ export function WaliWahaModal({
   open,
   initialMode,
   initialImageTemplate = 'kelengkapan',
+  initialReminderScope = 'all',
   kelas,
   user,
   pengaturan,
@@ -138,10 +142,19 @@ export function WaliWahaModal({
     if (!open) return;
     setMode(initialMode);
     setImageTemplate(initialImageTemplate);
-    setIncludeCapaian(cpTpAktif);
+    if (initialReminderScope === 'tp_only') {
+      setIncludeRtRph(false);
+      setIncludeCapaian(cpTpAktif);
+    } else if (initialReminderScope === 'rt_rph_only') {
+      setIncludeRtRph(true);
+      setIncludeCapaian(false);
+    } else {
+      setIncludeRtRph(true);
+      setIncludeCapaian(cpTpAktif);
+    }
     setReminderResults([]);
     setCaptionEdited(false);
-  }, [open, initialMode, initialImageTemplate, kelas, cpTpAktif]);
+  }, [open, initialMode, initialImageTemplate, initialReminderScope, kelas, cpTpAktif]);
 
   useEffect(() => {
     if (completenessCells && completenessCells.length > 0) {
@@ -204,7 +217,10 @@ export function WaliWahaModal({
 
     const ensureData = async () => {
       setImageDataError('');
-      if (imageTemplate === 'kelengkapan' && (!completenessCells || completenessCells.length === 0)) {
+      if (
+        (imageTemplate === 'kelengkapan' || imageTemplate === 'tp_capaian') &&
+        (!completenessCells || completenessCells.length === 0)
+      ) {
         setLoadingImageData(true);
         try {
           const res = await apiFetch<CompletenessResponse>('/api/kelengkapan');
@@ -327,6 +343,20 @@ export function WaliWahaModal({
       setCaption(
         `Rekap Progres Kelengkapan Nilai Kelas *${kelas}* (${judul}).\nStatus saat ini: ${done}/${total} mapel lengkap.`
       );
+    } else if (imageTemplate === 'tp_capaian') {
+      const tpCells = loadedCells.filter(
+        (c) => !c.hanya_sas || (c.tp_count ?? 0) > 0 || (c.capaian_terisi ?? 0) > 0
+      );
+      const done = tpCells.filter(
+        (c) => c.total_siswa > 0 && (c.capaian_terisi ?? 0) >= c.total_siswa
+      ).length;
+      const noTp = tpCells.filter(
+        (c) => (c.tp_count ?? 0) === 0 && (c.capaian_terisi ?? 0) < c.total_siswa
+      ).length;
+      setCaption(
+        `Rekap Progres TP & Capaian Kompetensi Kelas *${kelas}* (${judul}).\nStatus saat ini: ${done}/${tpCells.length} mapel lengkap` +
+          `${noTp > 0 ? `, ${noTp} mapel belum ada TP.` : '.'}`
+      );
     } else if (imageTemplate === 'remidi_guru') {
       const rows = remidiGuruRows || [];
       const selesai = rows.filter((r) => r.belumInput === 0).length;
@@ -381,6 +411,15 @@ export function WaliWahaModal({
         cells: loadedCells,
         waliNama: user.kelas_wali === kelas ? user.nama : undefined,
         includeCapaian: cpTpAktif,
+      });
+    }
+    if (imageTemplate === 'tp_capaian') {
+      if (loadedCells.length === 0) return '';
+      return generateTpCapaianRekapPng({
+        kelas,
+        pengaturan,
+        cells: loadedCells,
+        waliNama: user.kelas_wali === kelas ? user.nama : undefined,
       });
     }
     return generateRemidiRekapPng({
@@ -463,7 +502,9 @@ export function WaliWahaModal({
       ? `monitoring-remidi-guru-${isAllClassesMode ? 'semua-kelas' : kelas.replace(/\s+/g, '_')}.png`
       : imageTemplate === 'kelengkapan'
         ? `rekap-kelengkapan-${kelas}.png`
-        : `daftar-remidi-${kelas}.png`;
+        : imageTemplate === 'tp_capaian'
+          ? `rekap-tp-capaian-${kelas}.png`
+          : `daftar-remidi-${kelas}.png`;
 
   const handleSendImage = async () => {
     if (!previewImageUrl || !resolvedTarget || sendingImage) return;
@@ -636,7 +677,11 @@ export function WaliWahaModal({
                     Semua Guru Pengampu Kelas {kelas} Sudah Lengkap!
                   </div>
                   <p className="text-xs text-emerald-800">
-                    Tidak ada kekurangan RT/RPH atau Capaian TP untuk kriteria yang dipilih.
+                    {!includeRtRph && includeCapaian
+                      ? 'Tidak ada kekurangan Capaian TP pada kelas ini.'
+                      : includeRtRph && !includeCapaian
+                        ? 'Tidak ada kekurangan nilai RT/RPH pada kelas ini.'
+                        : 'Tidak ada kekurangan RT/RPH atau Capaian TP untuk kriteria yang dipilih.'}
                   </p>
                 </div>
               ) : (
@@ -774,6 +819,22 @@ export function WaliWahaModal({
                       >
                         Progres Kelengkapan Kelas
                       </button>
+                      {cpTpAktif && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCaptionEdited(false);
+                            setImageTemplate('tp_capaian');
+                          }}
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                            imageTemplate === 'tp_capaian'
+                              ? 'bg-white text-teal-800 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Rekap TP &amp; Capaian
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

@@ -317,6 +317,33 @@ export interface CompletenessResponse {
   cells: CompletenessCell[];
 }
 
+export interface KelengkapanTpDetailResponse {
+  kelas: string;
+  mapel: {
+    id: string;
+    nama: string;
+    hanya_sas: boolean;
+  };
+  tp_list: Array<{
+    id: string;
+    urutan: number;
+    deskripsi: string;
+  }>;
+  total_siswa: number;
+  terisi_count: number;
+  kosong_students: Array<{
+    siswa_id: string;
+    nama: string;
+    nisn: string;
+  }>;
+  terisi_students: Array<{
+    siswa_id: string;
+    nama: string;
+    nisn: string;
+  }>;
+  migration_required: boolean;
+}
+
 export interface RemidiItem {
   siswa_id: string;
   siswa_nama: string;
