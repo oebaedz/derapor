@@ -14,7 +14,7 @@ Dokumentasi ini disusun sebagai acuan jangka panjang bagi **Guru/Wali Kelas/Pemb
    - [2.4 Navigasi Menu & Halaman](#24-navigasi-menu--halaman)
    - [2.5 Input Nilai (RT, RPH, SAS), Remidi & Capaian Kompetensi (CP/TP)](#25-input-nilai-rt-rph-sas-remidi--capaian-kompetensi-cptp)
    - [2.6 Input Program KANVAS (Mentor) & Ekstrakurikuler (Pembina)](#26-input-program-kanvas-mentor--ekstrakurikuler-pembina)
-   - [2.7 Rumus Nilai Akhir, KKM, Remidi & Katrol Nilai](#27-rumus-nilai-akhir-kkm-remidi--katrol-nilai)
+   - [2.7 Rumus Nilai Akhir, KKM, Remidi & Kalibrasi Nilai](#27-rumus-nilai-akhir-kkm-remidi--kalibrasi-nilai)
    - [2.8 Leger Kelas, Daftar Remidi, Kirim WA Wali & Ekspor Excel](#28-leger-kelas-daftar-remidi-kirim-wa-wali--ekspor-excel)
    - [2.9 Matriks Kelengkapan Nilai](#29-matriks-kelengkapan-nilai)
    - [2.10 Menu Rapor Wali Kelas & Cetak Rapor A4](#210-menu-rapor-wali-kelas--cetak-rapor-a4)
@@ -51,7 +51,7 @@ Dokumentasi ini disusun sebagai acuan jangka panjang bagi **Guru/Wali Kelas/Pemb
 
 Kemampuan utama aplikasi:
 - **Login cepat tanpa email/password** menggunakan pilihan nama + **PIN 4 digit** (kunci otomatis setelah 5x salah PIN).
-- **Penilaian lengkap**: **RT** (Rata-rata Tugas), **RPH** (Rata-rata Penilaian Harian), **SAS/SAT/STS**, **Nilai Remidi** (dengan tenggat & plafon KKM), serta **Katrol Nilai** terpusat oleh Admin.
+- **Penilaian lengkap**: **RT** (Rata-rata Tugas), **RPH** (Rata-rata Penilaian Harian), **SAS/SAT/STS**, **Nilai Remidi** (dengan tenggat & plafon KKM), serta **Kalibrasi Nilai** terpusat oleh Admin.
 - **Capaian Kompetensi & Rapor**: Tujuan Pembelajaran (TP), deskripsi otomatis/manual, 8 Dimensi Profil Lulusan, Program Unggulan (Kitab Kuning / Tahfizh / KANVAS), Ekstrakurikuler, Ketidakhadiran, Catatan Wali Kelas, Keputusan Kenaikan/Kelulusan (Semester Genap), Edit Identitas Halaman 1, penguncian status cetak kelas (`draft` → `siap_cetak` → `sudah_dicetak`), dan **Pratinjau & Cetak Rapor A4**.
 - **Cek EYD Lokal (tanpa biaya API/AI)**: aturan terpisah untuk **Deskripsi Capaian** (pola SPO diawali subjek) dan **Catatan Wali Kelas** (kalimat perintah/saran/motivasi tanpa wajib subjek), lengkap dengan auto-perbaikan kata ulang `2` (`masing2` → `masing-masing`), koreksi huruf kapital di tengah kalimat, spasi/tanda baca, singkatan, kata baku, daftar *exclude*, dan tombol **Urungkan**.
 - **Hak Akses Fleksibel (Role Matrix & Override Per Akun)**: Admin dapat mengatur izin per grup (`Guru Mapel`, `Wali Kelas`, `Panitia ASAS`) maupun mengecualikan akun tertentu — termasuk izin edit **Program Unggulan** dan **Ekstrakurikuler** langsung di menu Rapor Wali.
@@ -115,7 +115,7 @@ Navigasi tersedia di **sidebar kiri** (layar lebar) dan **bilah bawah** (HP), se
 | **Input Nilai** | `/input` | Kartu penugasan **Kelas × Mapel**, **Program KANVAS** (Mentor), dan **Ekstrakurikuler** (Pembina). |
 | **Leger & Cek** *(Leger)* | `/leger` | Tabel leger kelas, tab **Daftar Remidi**, tombol **Ekspor Excel**, **Share Gambar WA**, dan sub-tab **Kelengkapan** (`/kelengkapan`). |
 | **Rapor** | `/rapor-wali` | Pengisian 8 Dimensi Profil, Program & Ekskul, Absensi & Catatan Wali, Edit Identitas Hal. 1, status cetak kelas, dan **Pratinjau & Cetak Rapor A4** (`/rapor-wali?sub=cetak`). |
-| **Admin** | `/admin` | Pengelolaan saklar operasional, impor TSV, siswa, kelas/mapel, jadwal/deadline, katrol, program, ekskul, akun, pemetaan, EYD, peran & akses, log aktivitas, dan WAHA. |
+| **Admin** | `/admin` | Pengelolaan saklar operasional, impor TSV, siswa, kelas/mapel, jadwal/deadline, kalibrasi nilai, program, ekskul, akun, pemetaan, EYD, peran & akses, log aktivitas, dan WAHA. |
 
 ---
 
@@ -142,7 +142,7 @@ Navigasi tersedia di **sidebar kiri** (layar lebar) dan **bilah bawah** (HP), se
 
 ---
 
-### 2.7 Rumus Nilai Akhir, KKM, Remidi & Katrol Nilai
+### 2.7 Rumus Nilai Akhir, KKM, Remidi & Kalibrasi Nilai
 
 Perhitungan diterapkan konsisten di server, tampilan web, database, dan file Excel:
 
@@ -158,10 +158,11 @@ Perhitungan diterapkan konsisten di server, tampilan web, database, dan file Exc
    - Jika `nilai_akhir_murni < KKM` dan `nilai_remidi` diisi:
      $$\text{Nilai Pasca Remidi} = \min\left(\text{KKM},\ \max(\text{Nilai Akhir Murni},\ \text{Nilai Remidi})\right)$$
      *(Hasil remidi maksimal mentok di nilai KKM).*
-4. **Katrol Nilai (opsional, diatur Admin per kelas & mapel):**
+4. **Kalibrasi Nilai (opsional, diatur Admin per kelas & mapel):**
    - Hanya diterapkan pada siswa yang **sudah tuntas** (`nilai_pasca_remidi >= KKM`).
+   - Mendukung mode **default global** (*Hanya siswa non-remidi* / *Semua pasca-remidi ≥ KKM*) serta *override* per kelas × mapel (`Ikut Global`, `Hanya Non-Remidi`, `Semua Pasca-Remidi`).
    - Menambahkan `poin_tambah` dengan batas atas `batas_atas` (default `100`, tidak pernah kurang dari `KKM`).
-   - Guru hanya melihat info katrol bila saklar **Tampilkan Katrol ke Guru** diaktifkan oleh Admin.
+   - Guru hanya melihat info hasil kalibrasi bila saklar **Tampilkan hasil kalibrasi di Input Nilai Guru** diaktifkan oleh Admin.
 5. **Status Remidi:**
    - **Perlu Remidi:** `nilai_akhir_murni < KKM`.
    - **Tuntas Remidi:** `perlu_remidi = true` dan `nilai_pasca_remidi >= KKM`.
@@ -249,7 +250,7 @@ Seluruh kotak teks deskripsi (Capaian Kompetensi, Dimensi Profil, Program Utama,
 
 1. **Persiapan:** atur **Profil Sekolah** (nama aplikasi, sekolah, semester, tahun ajaran, kepala sekolah, tanggal rapor, logo), master **Kelas & Mapel** (beserta KKM, kelompok *Umum/Mulok*, nama rapor, *Hanya SAS*, dan jadwal/tenggat), **Akun Guru**, **Pemetaan Guru**, **Program Unggulan**, **Ekstrakurikuler**, **Identitas Siswa**, **Peran & Akses**, serta **Aturan Cek EYD**.
 2. **Input Guru / Mentor / Pembina:** aktifkan saklar **Input Dibuka**, **Input CP/TP**, dan pastikan jadwal/tenggat mapel sesuai. Pantau progres di **Kelengkapan** dan kirim pengingat via **WAHA**.
-3. **Remidi & Katrol:** aktifkan **Input Nilai Remidi** (dengan tenggat pengingat bila perlu), lalu sesuaikan **Katrol Nilai** per kelas/mapel bila diperlukan.
+3. **Remidi & Kalibrasi:** aktifkan **Input Nilai Remidi** (dengan tenggat pengingat bila perlu), lalu sesuaikan **Kalibrasi Nilai** per kelas/mapel bila diperlukan.
 4. **Rapor Wali & Finalisasi:** aktifkan **Menu Rapor**, tutup input nilai guru bila tenggat selesai agar Wali Kelas melakukan verifikasi, lalu ubah status kelas ke **`siap_cetak`**, cetak rapor A4, dan tandai **`sudah_dicetak`**.
 
 ---
@@ -262,7 +263,7 @@ Di sub-menu **Pengaturan / Saklar** pada Panel Admin, tersedia saklar utama:
 - **Input CP/TP (`input_cp_tp_dibuka`):** membuka/menutup pengisian Tujuan Pembelajaran & deskripsi capaian mapel.
 - **Menu Rapor (`menu_rapor_aktif`):** menampilkan/menyembunyikan menu Rapor bagi non-admin.
 - **Template Massal Catatan (`template_massal_aktif`):** menampilkan tombol *Isi Contoh Kosong* di tab Absensi & Catatan.
-- **Tampilkan Katrol ke Guru (`tampilkan_katrol_guru`):** menampilkan/menyembunyikan informasi poin katrol pada tampilan guru.
+- **Tampilkan hasil kalibrasi ke Guru (`tampilkan_katrol_guru`):** menampilkan/menyembunyikan hasil kalibrasi pada tampilan guru.
 
 ---
 
@@ -270,11 +271,11 @@ Di sub-menu **Pengaturan / Saklar** pada Panel Admin, tersedia saklar utama:
 
 Panel **Admin** (`/admin`) terdiri atas sub-menu berikut *(sebagian tab dapat tampil hanya-baca bagi Panitia atau terbuka khusus akun berizin)*:
 
-1. **Pengaturan / Saklar:** kontrol buka/tutup periode input, CP/TP, remidi, menu rapor, template massal, dan tampilan katrol.
+1. **Pengaturan / Saklar:** kontrol buka/tutup periode input, CP/TP, remidi, menu rapor, template massal, dan tampilan kalibrasi.
 2. **Impor TSV:** impor massal siswa & nilai SAS/SAT, identitas siswa halaman 1, daftar guru, pemetaan mengajar, mapel, kelas/anggota program, serta anggota ekskul.
 3. **Data Siswa:** tambah/edit/cari/filter siswa, **arsip lunak** otomatis jika siswa sudah memiliki nilai, serta pulihkan arsip.
 4. **Kelas & Mapel:** kelola kelas (urutan, rename cascade), mapel (KKM, urutan, *Hanya SAS*, kelompok *Umum/Mulok*, nama cetak rapor), dan sub-tab **Jadwal Ujian & Deadline RT/RPH**.
-5. **Katrol Nilai** *(khusus Admin)*: atur `poin_tambah` dan `batas_atas` per kelas & mapel dengan simulasi statistik langsung (rata-rata, min, maks, jumlah terdampak & mentok).
+5. **Kalibrasi Nilai** *(khusus Admin)*: atur `poin_tambah`, `batas_atas`, dan mode sasaran (`Ikut Global`, `Hanya Non-Remidi`, `Semua Pasca-Remidi`) per kelas & mapel dengan simulasi statistik langsung (rata-rata, min, maks, jumlah naik, mentok, dan eks-remidi dilewati).
 6. **Program Unggulan:** kelola daftar kelas *Kitab Kuning*, *Tahfizh*, *KANVAS*, pemetaan **Mentor KANVAS**, serta pengaturan **Konversi Nilai Otomatis** dari mapel sumber ke predikat Program Utama.
 7. **Ekstrakurikuler:** kelola master ekskul, urutan, pemetaan **Pembina Ekskul**, dan keanggotaan siswa.
 8. **Akun Guru:** kelola akun (`guru`, `panitia`, `admin`), NIP, kelas wali, nomor WA, aktif/nonaktif, buka kunci, reset PIN, serta tombol **Override Izin** per akun.
@@ -457,8 +458,8 @@ Pada **Admin → Setting & Profil Sekolah**:
 | `smf_siswa` | Tabel | Data siswa & identitas lengkap Halaman 1 rapor (`aktif` untuk arsip lunak). |
 | `smf_guru_mapel` | Tabel | Pemetaan `(guru_id, kelas, mapel_id)`. |
 | `smf_nilai` | Tabel | Nilai per `(siswa_id, mapel_id)`: `sas`, `rt`, `rph`, `nilai_remidi`, `diubah_pada`, `diubah_oleh`. |
-| `smf_katrol_nilai` | Tabel | Aturan katrol per `(kelas, mapel_id)`: `poin_tambah`, `batas_atas`. |
-| `smf_pengaturan` | Tabel | Konfigurasi baris tunggal `id = 1`: saklar operasional, profil sekolah, kepala sekolah, `konversi_program`, `waha_groups`, `akses_peran` (JSONB), `eyd_config` (JSONB). |
+| `smf_katrol_nilai` | Tabel | Aturan kalibrasi nilai per `(kelas, mapel_id)`: `poin_tambah`, `batas_atas`, `mode_non_remidi`. |
+| `smf_pengaturan` | Tabel | Konfigurasi baris tunggal `id = 1`: saklar operasional (termasuk `katrol_hanya_non_remidi`), profil sekolah, kepala sekolah, `konversi_program`, `waha_groups`, `akses_peran` (JSONB), `eyd_config` (JSONB). |
 | `smf_wa_logs` | Tabel | Riwayat pengiriman WA (`pengingat`, `wali_lengkap`, `ringkasan`, `broadcast`). |
 | `smf_tujuan_pembelajaran` | Tabel | Daftar TP per `(kelas, mapel_id)`. |
 | `smf_rapor_capaian_mapel` | Tabel | Pilihan TP tercapai/bimbingan & deskripsi capaian per `(siswa_id, mapel_id)`. |
@@ -496,6 +497,7 @@ Pada **Admin → Setting & Profil Sekolah**:
 16. `20261220_katrol_nilai.sql` — tabel `smf_katrol_nilai`.
 17. `20261220_saklar_tampilkan_katrol_guru.sql` — kolom `tampilkan_katrol_guru` pada `smf_pengaturan`.
 18. `20261221_eyd_config.sql` — kolom `eyd_config` (JSONB) pada `smf_pengaturan` *(sudah termasuk sub-objek `catatan_wali` — tidak perlu migrasi baru).*
+19. `20261221_katrol_mode_non_remidi.sql` — kolom `katrol_hanya_non_remidi` pada `smf_pengaturan` dan `mode_non_remidi` pada `smf_katrol_nilai`.
 
 ---
 
@@ -611,7 +613,7 @@ Respons diharapkan `{ "success": true, "type": "text", "target": "...@c.us", "ht
 | `GET/POST/PATCH/DELETE` | `/api/admin/kelas`, `mapel`, `profiles`, `mappings`, `siswa`, `program-kelas`, `mentor-kanvas`, `ekskul`, `pembina-ekskul`, `ekskul-anggota` | Read: Admin/Panitia; Write: Admin | CRUD seluruh master data & pemetaan (termasuk `reorder`, `akses_override`, & `mapel-deadlines`). |
 | `GET/PATCH` | `/api/admin/siswa-identitas`, `/api/admin/siswa/:id/identitas` | Izin Identitas | Baca & ubah identitas Hal. 1 rapor siswa. |
 | `GET/PUT` | `/api/admin/program-siswa`, `/api/admin/program-siswa/batch`, `/api/admin/program-siswa/:siswaId` | Admin | Kelola penempatan program siswa. |
-| `GET/PUT` | `/api/admin/katrol-nilai` | Admin | Lihat & simpan aturan katrol nilai per kelas/mapel. |
+| `GET/PUT` | `/api/admin/katrol-nilai` | Admin | Lihat & simpan aturan kalibrasi nilai per kelas/mapel. |
 | `POST` | `/api/admin/import/siswa-sas`, `identitas-siswa`, `guru`, `pemetaan`, `mapel`, `program-kelas`, `program-siswa`, `ekskul-anggota` | Admin | Impor massal format TSV. |
 | `POST/GET` | `/api/admin/waha/preview`, `send`, `logs` | Preview/Logs: Read; Send: Admin/Izin | Pratinjau, kirim broadcast & 50 log terakhir WAHA. |
 
@@ -646,6 +648,6 @@ Aturan penting Node ESM & Vercel Serverless:
 | **Aturan EYD kustom gagal disimpan** | Migrasi kolom `eyd_config` belum dijalankan. | Jalankan `supabase/migrations/20261221_eyd_config.sql` di Supabase SQL Editor. |
 | **Fitur Peran & Akses / Override tidak tersimpan** | Kolom `akses_peran` / `akses_override` belum ada. | Jalankan `supabase/migrations/20261212_deadline_dan_akses.sql` di Supabase SQL Editor. |
 | **Status cetak / Log Aktivitas tidak muncul** | Migrasi audit & status rapor belum dijalankan. | Jalankan `supabase/migrations/20261212_rapor_cetak_audit_log.sql` di Supabase SQL Editor. |
-| **Katrol Nilai belum aktif** | Migrasi `smf_katrol_nilai` belum dijalankan. | Jalankan `supabase/migrations/20261220_katrol_nilai.sql` dan `20261220_saklar_tampilkan_katrol_guru.sql`. |
+| **Kalibrasi Nilai belum aktif** | Migrasi `smf_katrol_nilai` / mode non-remidi belum dijalankan. | Jalankan `supabase/migrations/20261220_katrol_nilai.sql`, `20261220_saklar_tampilkan_katrol_guru.sql`, dan `20261221_katrol_mode_non_remidi.sql`. |
 | **Nama/logo pratinjau share link masih lama di WhatsApp** | Cache *scraper* WhatsApp menyimpan pratinjau lama. | Pastikan meta `og:title`/`og:description` di `index.html` sudah `deRapor * SMP DWK` lalu kirim tautan baru (atau tambahkan query sementara saat uji coba). |
 | **Pengiriman WAHA gagal** | Nama Edge Function salah, secrets Supabase belum lengkap, sesi WAHA putus, atau nomor WA tidak valid. | Periksa pengaturan **WhatsApp WAHA**, status sesi `WORKING`, dan nomor penerima. |

@@ -1801,7 +1801,7 @@ export function AdminHubView({
                   },
                 ]
               : []),
-            ...(isStrictAdmin ? [{id: 'katrol' as const, label: 'Katrol Nilai'}] : []),
+            ...(isStrictAdmin ? [{id: 'katrol' as const, label: 'Kalibrasi Nilai'}] : []),
           ],
           program: isBroadViewer
             ? [

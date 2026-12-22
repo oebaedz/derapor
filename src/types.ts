@@ -180,6 +180,8 @@ export interface PengaturanData {
   template_massal_aktif?: boolean;
   tampilkan_katrol_guru?: boolean;
   tampilkan_katrol_guru_migration_required?: boolean;
+  katrol_hanya_non_remidi?: boolean;
+  katrol_hanya_non_remidi_migration_required?: boolean;
   eyd_config?: EydConfig;
   eyd_config_migration_required?: boolean;
   nama_sekolah: string;
@@ -758,12 +760,20 @@ export interface CapaianMapelResponse {
   migration_required: boolean;
 }
 
+export type KatrolModeOverride = 'default' | 'non_remidi' | 'pasca_remidi';
+
 export interface KatrolNilaiItem {
   kelas: string;
   mapel_id: string;
   poin_tambah: number;
   batas_atas: number;
+  mode_non_remidi?: KatrolModeOverride;
   updated_at?: string;
+}
+
+export interface KatrolOverviewScoreItem {
+  pasca: number;
+  murni: number;
 }
 
 export interface KatrolOverviewRow {
@@ -773,9 +783,13 @@ export interface KatrolOverviewRow {
   hanya_sas: boolean;
   poin_tambah: number;
   batas_atas: number;
+  mode_non_remidi: KatrolModeOverride;
+  effective_non_remidi: boolean;
   total_siswa: number;
   total_tuntas: number;
   total_remidi: number;
+  eks_remidi_count: number;
+  eks_remidi_skipped_count: number;
   rata_asli: number | null;
   rata_baru: number | null;
   min_asli: number | null;
@@ -785,6 +799,7 @@ export interface KatrolOverviewRow {
   mentok_count: number;
   terdampak_count: number;
   pasca_remidi_scores: number[];
+  score_items: KatrolOverviewScoreItem[];
   updated_at?: string | null;
 }
 
@@ -796,9 +811,11 @@ export interface KatrolSummaryByKelas {
 export interface KatrolAdminResponse {
   kelas_list: string[];
   kelas: string;
+  global_hanya_non_remidi: boolean;
   excluded_konversi_mapel_id: string | null;
   excluded_konversi_mapel_nama: string | null;
   migration_required: boolean;
+  mode_migration_required?: boolean;
   summary_by_kelas: KatrolSummaryByKelas[];
   rows: KatrolOverviewRow[];
 }

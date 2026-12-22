@@ -7,11 +7,17 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {apiFetch, apiFetchCached, invalidateApiCache} from '../lib/api';
-import type {KatrolAdminResponse, KatrolOverviewRow, PengaturanData} from '../types';
+import type {
+  KatrolAdminResponse,
+  KatrolModeOverride,
+  KatrolOverviewRow,
+  PengaturanData,
+} from '../types';
 import {ConfirmDialog} from './ConfirmDialog';
 import {useToast} from './ToastProvider';
 
@@ -24,11 +30,34 @@ interface Props {
 interface DraftValue {
   poin: string;
   maks: string;
+  mode: KatrolModeOverride;
 }
 
-function simulateKatrolRow(row: KatrolOverviewRow, draft: DraftValue | undefined) {
+function resolveEffectiveNonRemidi(
+  mode: KatrolModeOverride,
+  globalDefault: boolean
+): boolean {
+  if (mode === 'non_remidi') return true;
+  if (mode === 'pasca_remidi') return false;
+  return globalDefault;
+}
+
+function formatModeLabel(mode: KatrolModeOverride, globalDefault: boolean): string {
+  if (mode === 'non_remidi') return 'Hanya non-remidi';
+  if (mode === 'pasca_remidi') return 'Semua pasca-remidi';
+  return globalDefault ? 'Ikut global (non-remidi)' : 'Ikut global (pasca-remidi)';
+}
+
+function simulateKatrolRow(
+  row: KatrolOverviewRow,
+  draft: DraftValue | undefined,
+  globalHanyaNonRemidi: boolean
+) {
   const rawPoin = (draft?.poin ?? '').trim();
   const rawMaks = (draft?.maks ?? '').trim();
+  const draftMode: KatrolModeOverride = draft?.mode ?? row.mode_non_remidi ?? 'default';
+  const savedMode: KatrolModeOverride = row.mode_non_remidi ?? 'default';
+
   const poinNum = rawPoin === '' ? 0 : Number(rawPoin);
   const maksNum = rawMaks === '' ? 100 : Number(rawMaks);
 
@@ -36,16 +65,24 @@ function simulateKatrolRow(row: KatrolOverviewRow, draft: DraftValue | undefined
   const maksValid =
     Number.isInteger(maksNum) && maksNum >= 1 && maksNum <= 100 && (poinNum <= 0 || maksNum >= row.kkm);
 
-  const isDirty =
-    (poinValid ? poinNum : -1) !== row.poin_tambah ||
-    (rawMaks === '' ? 100 : maksValid ? maksNum : -1) !== row.batas_atas;
+  const effectiveNonRemidi = resolveEffectiveNonRemidi(draftMode, globalHanyaNonRemidi);
+  const poinChanged = (poinValid ? poinNum : -1) !== row.poin_tambah;
+  const maksChanged = (rawMaks === '' ? 100 : maksValid ? maksNum : -1) !== row.batas_atas;
+  const modeChanged =
+    (row.poin_tambah > 0 || (poinValid && poinNum > 0)) && draftMode !== savedMode;
+  const isDirty = poinChanged || maksChanged || modeChanged;
 
-  const scores = row.pasca_remidi_scores || [];
-  const hasScores = scores.length > 0;
+  const scoreItems =
+    row.score_items && row.score_items.length > 0
+      ? row.score_items
+      : (row.pasca_remidi_scores || []).map((v) => ({pasca: v, murni: v}));
+  const hasScores = scoreItems.length > 0;
   if (!hasScores) {
     return {
       poinNum,
       maksNum,
+      draftMode,
+      effectiveNonRemidi,
       poinValid,
       maksValid,
       isDirty,
@@ -56,6 +93,7 @@ function simulateKatrolRow(row: KatrolOverviewRow, draft: DraftValue | undefined
       maxBaru: null as number | null,
       mentokCount: 0,
       terdampakCount: 0,
+      eksRemidiSkippedCount: 0,
       delta: null as number | null,
     };
   }
@@ -70,15 +108,21 @@ function simulateKatrolRow(row: KatrolOverviewRow, draft: DraftValue | undefined
   let maxBaru = -Infinity;
   let mentokCount = 0;
   let terdampakCount = 0;
+  let eksRemidiSkippedCount = 0;
 
-  for (const v of scores) {
+  for (const {pasca: v, murni} of scoreItems) {
     sumAsli += v;
     let next = v;
     if (effectivePoin > 0 && v >= row.kkm) {
-      const boosted = Math.round(v + effectivePoin);
-      next = Math.max(v, Math.min(effectiveCap, boosted));
-      if (v < effectiveCap && boosted > effectiveCap) {
-        mentokCount++;
+      const isEksRemidi = murni < row.kkm;
+      if (effectiveNonRemidi && isEksRemidi) {
+        eksRemidiSkippedCount++;
+      } else {
+        const boosted = Math.round(v + effectivePoin);
+        next = Math.max(v, Math.min(effectiveCap, boosted));
+        if (v < effectiveCap && boosted > effectiveCap) {
+          mentokCount++;
+        }
       }
     }
     if (next !== v) terdampakCount++;
@@ -88,13 +132,15 @@ function simulateKatrolRow(row: KatrolOverviewRow, draft: DraftValue | undefined
   }
 
   const round1 = (n: number) => Math.round(n * 10) / 10;
-  const rataAsli = round1(sumAsli / scores.length);
-  const rataBaru = round1(sumBaru / scores.length);
+  const rataAsli = round1(sumAsli / scoreItems.length);
+  const rataBaru = round1(sumBaru / scoreItems.length);
   const delta = round1(rataBaru - rataAsli);
 
   return {
     poinNum,
     maksNum,
+    draftMode,
+    effectiveNonRemidi,
     poinValid,
     maksValid,
     isDirty,
@@ -105,6 +151,7 @@ function simulateKatrolRow(row: KatrolOverviewRow, draft: DraftValue | undefined
     maxBaru,
     mentokCount,
     terdampakCount,
+    eksRemidiSkippedCount,
     delta,
   };
 }
@@ -120,6 +167,7 @@ function buildDraftMap(rows: KatrolOverviewRow[]): Record<string, DraftValue> {
     map[r.mapel_id] = {
       poin: r.poin_tambah > 0 ? String(r.poin_tambah) : '',
       maks: r.batas_atas > 0 && r.batas_atas < 100 ? String(r.batas_atas) : '',
+      mode: r.mode_non_remidi ?? 'default',
     };
   }
   return map;
@@ -132,6 +180,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [togglingGuru, setTogglingGuru] = useState(false);
+  const [togglingGlobalMode, setTogglingGlobalMode] = useState(false);
   const [copyingMapelId, setCopyingMapelId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, DraftValue>>({});
   const [pendingKelasSwitch, setPendingKelasSwitch] = useState<string | null>(null);
@@ -139,6 +188,11 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
 
   const tampilkanKatrolGuru = Boolean(pengaturan.tampilkan_katrol_guru);
   const switchMigrationRequired = Boolean(pengaturan.tampilkan_katrol_guru_migration_required);
+  const globalHanyaNonRemidi = Boolean(pengaturan.katrol_hanya_non_remidi);
+  const globalModeMigrationRequired = Boolean(
+    pengaturan.katrol_hanya_non_remidi_migration_required
+  );
+  const modeMigrationRequired = Boolean(data?.mode_migration_required);
 
   const handleToggleTampilkanGuru = async () => {
     if (togglingGuru || switchMigrationRequired) return;
@@ -152,13 +206,37 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
       onPengaturanChanged(res.pengaturan);
       toast.success(
         nextVal
-          ? 'Input Nilai Guru sekarang menampilkan nilai akhir setelah katrol.'
-          : 'Input Nilai Guru sekarang menampilkan nilai asli (sebelum katrol).'
+          ? 'Input Nilai Guru sekarang menampilkan nilai akhir setelah kalibrasi.'
+          : 'Input Nilai Guru sekarang menampilkan nilai asli (sebelum kalibrasi).'
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal memperbarui saklar tampilan guru.');
     } finally {
       setTogglingGuru(false);
+    }
+  };
+
+  const handleToggleGlobalMode = async () => {
+    if (togglingGlobalMode || globalModeMigrationRequired) return;
+    const nextVal = !globalHanyaNonRemidi;
+    setTogglingGlobalMode(true);
+    try {
+      const res = await apiFetch<{pengaturan: PengaturanData}>('/api/admin/pengaturan', {
+        method: 'PATCH',
+        body: JSON.stringify({katrol_hanya_non_remidi: nextVal}),
+      });
+      onPengaturanChanged(res.pengaturan);
+      invalidateApiCache(['/api/admin/katrol-nilai']);
+      toast.success(
+        nextVal
+          ? 'Mode default kalibrasi diatur ke Hanya Siswa Non-Remidi.'
+          : 'Mode default kalibrasi diatur ke Semua Siswa Pasca-Remidi ≥ KKM.'
+      );
+      onDataChanged?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memperbarui mode default kalibrasi.');
+    } finally {
+      setTogglingGlobalMode(false);
     }
   };
 
@@ -177,7 +255,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
         setSelectedKelas(res.kelas);
         setDrafts(buildDraftMap(res.rows));
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Gagal memuat data katrol nilai.');
+        toast.error(err instanceof Error ? err.message : 'Gagal memuat data kalibrasi nilai.');
       } finally {
         setLoading(false);
       }
@@ -194,10 +272,10 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
   const simulatedByMapel = useMemo(() => {
     const out: Record<string, ReturnType<typeof simulateKatrolRow>> = {};
     for (const r of rows) {
-      out[r.mapel_id] = simulateKatrolRow(r, drafts[r.mapel_id]);
+      out[r.mapel_id] = simulateKatrolRow(r, drafts[r.mapel_id], globalHanyaNonRemidi);
     }
     return out;
-  }, [rows, drafts]);
+  }, [rows, drafts, globalHanyaNonRemidi]);
 
   const dirtyRows = useMemo(
     () => rows.filter((r) => simulatedByMapel[r.mapel_id]?.isDirty),
@@ -234,6 +312,18 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
       [mapelId]: {
         poin: field === 'poin' ? sanitized : (prev[mapelId]?.poin ?? ''),
         maks: field === 'maks' ? sanitized : (prev[mapelId]?.maks ?? ''),
+        mode: prev[mapelId]?.mode ?? 'default',
+      },
+    }));
+  };
+
+  const handleModeChange = (mapelId: string, mode: KatrolModeOverride) => {
+    setDrafts((prev) => ({
+      ...prev,
+      [mapelId]: {
+        poin: prev[mapelId]?.poin ?? '',
+        maks: prev[mapelId]?.maks ?? '',
+        mode,
       },
     }));
   };
@@ -245,7 +335,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
   const handleClearAllInClass = () => {
     const next: Record<string, DraftValue> = {};
     for (const r of rows) {
-      next[r.mapel_id] = {poin: '', maks: ''};
+      next[r.mapel_id] = {poin: '', maks: '', mode: 'default'};
     }
     setDrafts(next);
   };
@@ -262,21 +352,23 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
         const d = drafts[r.mapel_id];
         const poin = (d?.poin ?? '').trim() === '' ? 0 : Number(d.poin.trim());
         const batas = (d?.maks ?? '').trim() === '' ? 100 : Number(d.maks.trim());
+        const mode: KatrolModeOverride = d?.mode ?? 'default';
         return {
           mapel_id: r.mapel_id,
           poin_tambah: poin,
           batas_atas: batas,
+          mode_non_remidi: mode,
         };
       });
       await apiFetch('/api/admin/katrol-nilai', {
         method: 'PUT',
         body: JSON.stringify({kelas: selectedKelas, items}),
       });
-      toast.success(`Katrol nilai kelas ${selectedKelas} berhasil disimpan.`);
+      toast.success(`Kalibrasi nilai kelas ${selectedKelas} berhasil disimpan.`);
       await loadKelasData(selectedKelas, true);
       onDataChanged?.();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal menyimpan katrol nilai.');
+      toast.error(err instanceof Error ? err.message : 'Gagal menyimpan kalibrasi nilai.');
     } finally {
       setSaving(false);
     }
@@ -294,6 +386,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
     const d = drafts[targetRow.mapel_id];
     const poin = (d?.poin ?? '').trim() === '' ? 0 : Number(d.poin.trim());
     const batas = (d?.maks ?? '').trim() === '' ? 100 : Number(d.maks.trim());
+    const mode: KatrolModeOverride = d?.mode ?? 'default';
 
     setCopyingMapelId(targetRow.mapel_id);
     try {
@@ -303,12 +396,13 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
           mapel_id: targetRow.mapel_id,
           poin_tambah: poin,
           batas_atas: batas,
+          mode_non_remidi: mode,
         }),
       });
       toast.success(
         poin > 0
-          ? `Katrol ${targetRow.mapel_nama} (+${poin}, maks ${batas}) diterapkan ke semua kelas.`
-          : `Katrol ${targetRow.mapel_nama} dihapus dari semua kelas.`
+          ? `Kalibrasi ${targetRow.mapel_nama} (+${poin}, maks ${batas}, ${formatModeLabel(mode, globalHanyaNonRemidi)}) diterapkan ke semua kelas.`
+          : `Kalibrasi ${targetRow.mapel_nama} dihapus dari semua kelas.`
       );
       await loadKelasData(selectedKelas, true);
       onDataChanged?.();
@@ -329,7 +423,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
             <div className="flex items-center gap-2">
               <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5 text-teal-700 shrink-0" />
               <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
-                Katrol Nilai Kolektif
+                Kalibrasi Nilai Kolektif
               </h2>
             </div>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
@@ -360,67 +454,137 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
           </button>
         </div>
 
-        {/* Saklar Tampilkan di Input Nilai Guru */}
-        <div
-          className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 rounded-xl border ${
-            tampilkanKatrolGuru
-              ? 'bg-teal-50/60 border-teal-200'
-              : 'bg-slate-50 border-slate-200'
-          }`}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            {tampilkanKatrolGuru ? (
-              <Eye className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
-            ) : (
-              <EyeOff className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-            )}
-            <div className="min-w-0 space-y-0.5">
-              <div className="text-xs sm:text-sm font-semibold text-slate-900">
-                Tampilkan hasil katrol di Input Nilai Guru
-              </div>
-              <p className="text-[11px] sm:text-xs text-slate-600 leading-relaxed">
-                {tampilkanKatrolGuru
-                  ? 'Aktif: guru melihat nilai akhir sesuai rapor dengan keterangan kecil nilai asli di bawahnya. Pengaturan + Poin & Maks tetap privat Admin.'
-                  : 'Nonaktif: guru hanya melihat nilai sebelum katrol di halaman Input Nilai. Leger, Excel, dan Rapor tetap memakai nilai akhir setelah katrol.'}
-              </p>
-              {switchMigrationRequired && (
-                <p className="text-[11px] text-amber-800 pt-0.5">
-                  Jalankan migrasi{' '}
-                  <span className="font-mono bg-amber-100 px-1 py-0.5 rounded">
-                    supabase/migrations/20261220_saklar_tampilkan_katrol_guru.sql
-                  </span>{' '}
-                  agar saklar ini dapat disimpan.
-                </p>
-              )}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={tampilkanKatrolGuru}
-            aria-label="Tampilkan hasil katrol di Input Nilai Guru"
-            disabled={togglingGuru || switchMigrationRequired}
-            onClick={() => void handleToggleTampilkanGuru()}
-            className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 border transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+        {/* Saklar Global */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {/* Saklar Tampilkan di Input Nilai Guru */}
+          <div
+            className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 rounded-xl border ${
               tampilkanKatrolGuru
-                ? 'bg-teal-700 text-white border-teal-700 hover:bg-teal-800'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                ? 'bg-teal-50/60 border-teal-200'
+                : 'bg-slate-50 border-slate-200'
             }`}
           >
-            <span
-              className={`w-7 h-4 rounded-full relative transition-colors ${
-                tampilkanKatrolGuru ? 'bg-teal-900/50' : 'bg-slate-300'
+            <div className="flex items-start gap-2.5 min-w-0">
+              {tampilkanKatrolGuru ? (
+                <Eye className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+              ) : (
+                <EyeOff className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-xs sm:text-sm font-semibold text-slate-900">
+                  Tampilkan hasil kalibrasi di Input Nilai Guru
+                </div>
+                <p className="text-[11px] sm:text-xs text-slate-600 leading-relaxed">
+                  {tampilkanKatrolGuru
+                    ? 'Aktif: guru melihat nilai akhir sesuai rapor dengan catatan kecil nilai asli.'
+                    : 'Nonaktif: guru hanya melihat nilai sebelum kalibrasi. Leger, Excel, dan Rapor tetap memakai nilai akhir.'}
+                </p>
+                {switchMigrationRequired && (
+                  <p className="text-[11px] text-amber-800 pt-0.5">
+                    Jalankan migrasi{' '}
+                    <span className="font-mono bg-amber-100 px-1 py-0.5 rounded">
+                      supabase/migrations/20261220_saklar_tampilkan_katrol_guru.sql
+                    </span>
+                    .
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={tampilkanKatrolGuru}
+              aria-label="Tampilkan hasil kalibrasi di Input Nilai Guru"
+              disabled={togglingGuru || switchMigrationRequired}
+              onClick={() => void handleToggleTampilkanGuru()}
+              className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 border transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+                tampilkanKatrolGuru
+                  ? 'bg-teal-700 text-white border-teal-700 hover:bg-teal-800'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
               }`}
             >
               <span
-                className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${
-                  tampilkanKatrolGuru ? 'left-3.5' : 'left-0.5'
+                className={`w-7 h-4 rounded-full relative transition-colors ${
+                  tampilkanKatrolGuru ? 'bg-teal-900/50' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${
+                    tampilkanKatrolGuru ? 'left-3.5' : 'left-0.5'
+                  }`}
+                />
+              </span>
+              {togglingGuru ? 'Menyimpan…' : tampilkanKatrolGuru ? 'Tampilkan' : 'Sembunyikan'}
+            </button>
+          </div>
+
+          {/* Saklar Mode Default Global: Hanya Siswa Non-Remidi */}
+          <div
+            className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 rounded-xl border ${
+              globalHanyaNonRemidi
+                ? 'bg-teal-50/60 border-teal-200'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <ShieldCheck
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  globalHanyaNonRemidi ? 'text-teal-700' : 'text-slate-500'
                 }`}
               />
-            </span>
-            {togglingGuru ? 'Menyimpan…' : tampilkanKatrolGuru ? 'Tampilkan' : 'Sembunyikan'}
-          </button>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-xs sm:text-sm font-semibold text-slate-900">
+                  Mode default: Hanya siswa non-remidi
+                </div>
+                <p className="text-[11px] sm:text-xs text-slate-600 leading-relaxed">
+                  {globalHanyaNonRemidi
+                    ? 'Aktif: siswa eks-remidi (nilai murni < KKM) dilewati secara default, tetap bisa diubah per kelas × mapel.'
+                    : 'Nonaktif: semua siswa dengan nilai pasca-remidi ≥ KKM ikut naik secara default.'}
+                </p>
+                {globalModeMigrationRequired && (
+                  <p className="text-[11px] text-amber-800 pt-0.5">
+                    Jalankan migrasi{' '}
+                    <span className="font-mono bg-amber-100 px-1 py-0.5 rounded">
+                      supabase/migrations/20261221_katrol_mode_non_remidi.sql
+                    </span>
+                    .
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={globalHanyaNonRemidi}
+              aria-label="Mode default hanya siswa non-remidi"
+              disabled={togglingGlobalMode || globalModeMigrationRequired}
+              onClick={() => void handleToggleGlobalMode()}
+              className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 border transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+                globalHanyaNonRemidi
+                  ? 'bg-teal-700 text-white border-teal-700 hover:bg-teal-800'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+              }`}
+            >
+              <span
+                className={`w-7 h-4 rounded-full relative transition-colors ${
+                  globalHanyaNonRemidi ? 'bg-teal-900/50' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${
+                    globalHanyaNonRemidi ? 'left-3.5' : 'left-0.5'
+                  }`}
+                />
+              </span>
+              {togglingGlobalMode
+                ? 'Menyimpan…'
+                : globalHanyaNonRemidi
+                  ? 'Non-Remidi'
+                  : 'Pasca-Remidi'}
+            </button>
+          </div>
         </div>
 
         {data?.migration_required && (
@@ -433,6 +597,20 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                 supabase/migrations/20261220_katrol_nilai.sql
               </span>{' '}
               di Supabase SQL Editor agar pengaturan dapat disimpan.
+            </div>
+          </div>
+        )}
+
+        {!data?.migration_required && modeMigrationRequired && (
+          <div className="flex items-start gap-2.5 p-3 sm:p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+            <div className="leading-relaxed">
+              Kolom <span className="font-semibold">mode_non_remidi</span> belum tersedia di{' '}
+              <span className="font-semibold">smf_katrol_nilai</span>. Jalankan migrasi{' '}
+              <span className="font-mono text-[11px] sm:text-xs bg-amber-100 px-1.5 py-0.5 rounded">
+                supabase/migrations/20261221_katrol_mode_non_remidi.sql
+              </span>{' '}
+              di Supabase SQL Editor untuk mengaktifkan pilihan mode per kelas × mapel.
             </div>
           </div>
         )}
@@ -488,7 +666,10 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
               <div>
                 Kelas <span className="font-semibold text-slate-900">{selectedKelas}</span> ·{' '}
                 <span className="font-semibold text-teal-800">{activeDraftCount}</span> dari{' '}
-                {rows.length} mapel aktif katrol
+                {rows.length} mapel aktif kalibrasi · Default global:{' '}
+                <span className="font-semibold text-slate-800">
+                  {globalHanyaNonRemidi ? 'Hanya Non-Remidi' : 'Pasca-Remidi ≥ KKM'}
+                </span>
                 {dirtyRows.length > 0 && (
                   <span className="ml-2 font-semibold text-amber-700">
                     ({dirtyRows.length} perubahan belum disimpan)
@@ -512,19 +693,25 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     <th className="py-2.5 px-3.5">Mata Pelajaran</th>
-                    <th className="py-2.5 px-2.5 text-center w-16">KKM</th>
-                    <th className="py-2.5 px-2.5 text-center w-28">Rata² Asli</th>
-                    <th className="py-2.5 px-2.5 text-center w-28">+ Poin</th>
-                    <th className="py-2.5 px-2.5 text-center w-28">Maks</th>
-                    <th className="py-2.5 px-3 text-left w-52">Pratinjau Rata² Baru</th>
-                    <th className="py-2.5 px-3 text-right w-40">Aksi</th>
+                    <th className="py-2.5 px-2 text-center w-14">KKM</th>
+                    <th className="py-2.5 px-2 text-center w-24">Rata² Asli</th>
+                    <th className="py-2.5 px-2 text-center w-24">+ Poin</th>
+                    <th className="py-2.5 px-2 text-center w-24">Maks</th>
+                    <th className="py-2.5 px-2.5 text-left w-40">Mode Sasaran</th>
+                    <th className="py-2.5 px-3 text-left w-56">Pratinjau Rata² Baru</th>
+                    <th className="py-2.5 px-3 text-right w-36">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {rows.map((row) => {
-                    const draft = drafts[row.mapel_id] ?? {poin: '', maks: ''};
+                    const draft = drafts[row.mapel_id] ?? {
+                      poin: '',
+                      maks: '',
+                      mode: 'default' as KatrolModeOverride,
+                    };
                     const sim = simulatedByMapel[row.mapel_id];
                     const rowInvalid = !sim.poinValid || !sim.maksValid;
+                    const eksRemidiCount = row.eks_remidi_count ?? 0;
                     return (
                       <tr
                         key={row.mapel_id}
@@ -541,14 +728,16 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                         <td className="py-2.5 px-3.5">
                           <div className="font-semibold text-slate-900">{row.mapel_nama}</div>
                           <div className="text-[11px] text-slate-500">
-                            {row.total_tuntas} tuntas · {row.total_remidi} remidi
+                            {row.total_tuntas} tuntas
+                            {eksRemidiCount > 0 ? ` (${eksRemidiCount} eks-remidi)` : ''} ·{' '}
+                            {row.total_remidi} remidi
                             {row.hanya_sas ? ' · ASAS saja' : ''}
                           </div>
                         </td>
-                        <td className="py-2.5 px-2.5 text-center font-medium text-slate-700 tabular-nums">
+                        <td className="py-2.5 px-2 text-center font-medium text-slate-700 tabular-nums">
                           {row.kkm}
                         </td>
-                        <td className="py-2.5 px-2.5 text-center">
+                        <td className="py-2.5 px-2 text-center">
                           <div className="font-semibold text-slate-800 tabular-nums">
                             {formatScore(sim.rataAsli)}
                           </div>
@@ -558,7 +747,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-2.5 text-center">
+                        <td className="py-2.5 px-2 text-center">
                           <input
                             type="text"
                             inputMode="numeric"
@@ -566,7 +755,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                             placeholder="0"
                             value={draft.poin}
                             onChange={(e) => handleDraftChange(row.mapel_id, 'poin', e.target.value)}
-                            className={`w-20 min-h-[38px] px-2.5 rounded-lg border text-center text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500/30 ${
+                            className={`w-[72px] min-h-[38px] px-2 rounded-lg border text-center text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500/30 ${
                               !sim.poinValid
                                 ? 'border-red-400 bg-red-50 text-red-900'
                                 : sim.isActive
@@ -575,7 +764,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                             }`}
                           />
                         </td>
-                        <td className="py-2.5 px-2.5 text-center">
+                        <td className="py-2.5 px-2 text-center">
                           <input
                             type="text"
                             inputMode="numeric"
@@ -583,12 +772,33 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                             placeholder="100"
                             value={draft.maks}
                             onChange={(e) => handleDraftChange(row.mapel_id, 'maks', e.target.value)}
-                            className={`w-20 min-h-[38px] px-2.5 rounded-lg border text-center text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500/30 ${
+                            className={`w-[72px] min-h-[38px] px-2 rounded-lg border text-center text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500/30 ${
                               !sim.maksValid
                                 ? 'border-red-400 bg-red-50 text-red-900'
                                 : 'border-slate-300 bg-white text-slate-800'
                             }`}
                           />
+                        </td>
+                        <td className="py-2.5 px-2.5">
+                          <select
+                            aria-label={`Mode sasaran ${row.mapel_nama}`}
+                            value={draft.mode}
+                            disabled={modeMigrationRequired}
+                            onChange={(e) =>
+                              handleModeChange(row.mapel_id, e.target.value as KatrolModeOverride)
+                            }
+                            className={`w-full min-h-[38px] px-2 rounded-lg border text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500/30 disabled:opacity-50 ${
+                              draft.mode !== 'default'
+                                ? 'border-teal-400 bg-white text-teal-900'
+                                : 'border-slate-300 bg-white text-slate-700'
+                            }`}
+                          >
+                            <option value="default">
+                              Ikut Global ({globalHanyaNonRemidi ? 'Non-Remidi' : 'Pasca-Remidi'})
+                            </option>
+                            <option value="non_remidi">Hanya Non-Remidi</option>
+                            <option value="pasca_remidi">Semua Pasca-Remidi</option>
+                          </select>
                         </td>
                         <td className="py-2.5 px-3">
                           {rowInvalid ? (
@@ -598,7 +808,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                                 : `Maks minimal ${row.kkm} (KKM)`}
                             </span>
                           ) : sim.isActive && sim.rataBaru !== null ? (
-                            <div>
+                            <div className="space-y-0.5">
                               <div className="flex items-center gap-1.5 tabular-nums">
                                 <span className="text-xs text-slate-400">
                                   {formatScore(sim.rataAsli)}
@@ -616,10 +826,18 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                               <div className="text-[11px] text-slate-500 tabular-nums">
                                 {sim.terdampakCount} naik
                                 {sim.mentokCount > 0 ? ` · ${sim.mentokCount} mentok` : ''}
-                                {sim.minBaru !== null && sim.maxBaru !== null
-                                  ? ` · rentang ${sim.minBaru}–${sim.maxBaru}`
+                                {sim.effectiveNonRemidi && sim.eksRemidiSkippedCount > 0
+                                  ? ` · ${sim.eksRemidiSkippedCount} eks-remidi dilewati`
                                   : ''}
                               </div>
+                              {sim.minBaru !== null && sim.maxBaru !== null && (
+                                <div className="text-[10px] text-slate-400 tabular-nums">
+                                  Rentang {sim.minBaru}–{sim.maxBaru}
+                                  {sim.draftMode !== 'default'
+                                    ? ` · Override: ${sim.draftMode === 'non_remidi' ? 'Non-Remidi' : 'Pasca-Remidi'}`
+                                    : ''}
+                                </div>
+                              )}
                             </div>
                           ) : (
                             <span className="text-xs text-slate-400">Nilai asli</span>
@@ -634,7 +852,8 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                               saving ||
                               copyingMapelId === row.mapel_id ||
                               totalKelasCount <= 1 ||
-                              data?.migration_required
+                              data?.migration_required ||
+                              (draft.mode !== 'default' && modeMigrationRequired)
                             }
                             className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
                           >
@@ -652,9 +871,14 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
             {/* Mobile Cards */}
             <div className="md:hidden space-y-2.5">
               {rows.map((row) => {
-                const draft = drafts[row.mapel_id] ?? {poin: '', maks: ''};
+                const draft = drafts[row.mapel_id] ?? {
+                  poin: '',
+                  maks: '',
+                  mode: 'default' as KatrolModeOverride,
+                };
                 const sim = simulatedByMapel[row.mapel_id];
                 const rowInvalid = !sim.poinValid || !sim.maksValid;
+                const eksRemidiCount = row.eks_remidi_count ?? 0;
                 return (
                   <div
                     key={row.mapel_id}
@@ -672,7 +896,9 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                       <div className="min-w-0">
                         <div className="font-semibold text-sm text-slate-900">{row.mapel_nama}</div>
                         <div className="text-[11px] text-slate-500">
-                          KKM {row.kkm} · {row.total_tuntas} tuntas · {row.total_remidi} remidi
+                          KKM {row.kkm} · {row.total_tuntas} tuntas
+                          {eksRemidiCount > 0 ? ` (${eksRemidiCount} eks-remidi)` : ''} ·{' '}
+                          {row.total_remidi} remidi
                         </div>
                       </div>
                       <div className="text-right shrink-0">
@@ -722,6 +948,28 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                       </label>
                     </div>
 
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-semibold text-slate-600">Mode Sasaran</span>
+                      <select
+                        value={draft.mode}
+                        disabled={modeMigrationRequired}
+                        onChange={(e) =>
+                          handleModeChange(row.mapel_id, e.target.value as KatrolModeOverride)
+                        }
+                        className={`w-full min-h-[42px] px-3 rounded-lg border text-xs font-medium disabled:opacity-50 ${
+                          draft.mode !== 'default'
+                            ? 'border-teal-400 bg-white text-teal-900'
+                            : 'border-slate-300 bg-white text-slate-700'
+                        }`}
+                      >
+                        <option value="default">
+                          Ikut Global ({globalHanyaNonRemidi ? 'Hanya Non-Remidi' : 'Pasca-Remidi'})
+                        </option>
+                        <option value="non_remidi">Hanya Non-Remidi</option>
+                        <option value="pasca_remidi">Semua Pasca-Remidi</option>
+                      </select>
+                    </label>
+
                     <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
                       <div className="text-[11px] text-slate-500 min-w-0">
                         {rowInvalid ? (
@@ -734,6 +982,9 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                           <span>
                             {sim.terdampakCount} naik
                             {sim.mentokCount > 0 ? ` · ${sim.mentokCount} mentok` : ''}
+                            {sim.effectiveNonRemidi && sim.eksRemidiSkippedCount > 0
+                              ? ` · ${sim.eksRemidiSkippedCount} eks-remidi dilewati`
+                              : ''}
                           </span>
                         ) : (
                           <span>Nilai asli</span>
@@ -748,7 +999,8 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                             rowInvalid ||
                             saving ||
                             copyingMapelId === row.mapel_id ||
-                            data?.migration_required
+                            data?.migration_required ||
+                            (draft.mode !== 'default' && modeMigrationRequired)
                           }
                           className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-40"
                         >
@@ -802,7 +1054,7 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
       <ConfirmDialog
         open={pendingKelasSwitch !== null}
         title="Perubahan Belum Disimpan"
-        message={`Ada ${dirtyRows.length} perubahan katrol nilai di kelas ${selectedKelas} yang belum disimpan. Pindah ke kelas ${pendingKelasSwitch ?? ''} tanpa menyimpan?`}
+        message={`Ada ${dirtyRows.length} perubahan kalibrasi nilai di kelas ${selectedKelas} yang belum disimpan. Pindah ke kelas ${pendingKelasSwitch ?? ''} tanpa menyimpan?`}
         confirmLabel="Pindah Tanpa Simpan"
         cancelLabel="Tetap di Kelas Ini"
         onConfirm={() => {
@@ -816,10 +1068,11 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
       <ConfirmDialog
         open={confirmCopyRow !== null}
         title={
-          confirmCopyRow && (drafts[confirmCopyRow.mapel_id]?.poin ?? '').trim() !== '' &&
+          confirmCopyRow &&
+          (drafts[confirmCopyRow.mapel_id]?.poin ?? '').trim() !== '' &&
           Number(drafts[confirmCopyRow.mapel_id]?.poin ?? 0) > 0
-            ? 'Salin Katrol ke Semua Kelas?'
-            : 'Hapus Katrol di Semua Kelas?'
+            ? 'Salin Kalibrasi ke Semua Kelas?'
+            : 'Hapus Kalibrasi di Semua Kelas?'
         }
         message={
           confirmCopyRow
@@ -827,10 +1080,11 @@ export function AdminKatrolPanel({pengaturan, onPengaturanChanged, onDataChanged
                 const d = drafts[confirmCopyRow.mapel_id];
                 const poin = (d?.poin ?? '').trim() === '' ? 0 : Number(d.poin.trim());
                 const batas = (d?.maks ?? '').trim() === '' ? 100 : Number(d.maks.trim());
+                const mode = d?.mode ?? 'default';
                 if (poin > 0) {
-                  return `Pengaturan ${confirmCopyRow.mapel_nama} (+${poin} poin, maks ${batas}) akan diterapkan ke seluruh ${totalKelasCount} kelas aktif dan menimpa pengaturan sebelumnya untuk mapel ini.`;
+                  return `Pengaturan ${confirmCopyRow.mapel_nama} (+${poin} poin, maks ${batas}, mode ${formatModeLabel(mode, globalHanyaNonRemidi)}) akan diterapkan ke seluruh ${totalKelasCount} kelas aktif dan menimpa pengaturan sebelumnya untuk mapel ini.`;
                 }
-                return `Karena "+ Poin" kosong atau 0, katrol untuk ${confirmCopyRow.mapel_nama} akan dihapus dari seluruh ${totalKelasCount} kelas aktif.`;
+                return `Karena "+ Poin" kosong atau 0, kalibrasi untuk ${confirmCopyRow.mapel_nama} akan dihapus dari seluruh ${totalKelasCount} kelas aktif.`;
               })()
             : ''
         }

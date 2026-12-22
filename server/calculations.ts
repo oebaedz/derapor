@@ -37,15 +37,33 @@ export function computeEffectiveNilaiAkhir(
   return Math.min(kkm, Math.max(nilaiMurni, nilaiRemidi));
 }
 
+export type KatrolModeOverride = 'default' | 'non_remidi' | 'pasca_remidi';
+
 export interface KatrolRule {
   poin_tambah: number;
   batas_atas: number;
+  hanya_non_remidi?: boolean;
+}
+
+export function normalizeKatrolModeOverride(raw: unknown): KatrolModeOverride {
+  if (raw === 'non_remidi' || raw === 'pasca_remidi') return raw;
+  return 'default';
+}
+
+export function resolveKatrolHanyaNonRemidi(
+  override: KatrolModeOverride | undefined,
+  globalDefault: boolean
+): boolean {
+  if (override === 'non_remidi') return true;
+  if (override === 'pasca_remidi') return false;
+  return Boolean(globalDefault);
 }
 
 export function applyKatrolNilai(
   nilaiPascaRemidi: number | null,
   kkm: number,
-  katrol?: KatrolRule | null
+  katrol?: KatrolRule | null,
+  nilaiAkhirMurni?: number | null
 ): number | null {
   if (nilaiPascaRemidi === null || nilaiPascaRemidi === undefined) {
     return null;
@@ -55,6 +73,12 @@ export function applyKatrolNilai(
   }
   if (nilaiPascaRemidi < kkm) {
     return nilaiPascaRemidi;
+  }
+  if (katrol.hanya_non_remidi) {
+    const murni = nilaiAkhirMurni !== undefined ? nilaiAkhirMurni : nilaiPascaRemidi;
+    if (murni === null || murni < kkm) {
+      return nilaiPascaRemidi;
+    }
   }
   const rawCap =
     Number.isFinite(katrol.batas_atas) && katrol.batas_atas > 0
@@ -79,7 +103,7 @@ export function computeNilaiBundle(params: {
     params.nilaiRemidi !== null && params.nilaiRemidi !== undefined ? params.nilaiRemidi : null;
   const nilaiAkhirMurni = computeNilaiAkhir(sas, rt, rph, hanyaSas);
   const nilaiPascaRemidi = computeEffectiveNilaiAkhir(nilaiAkhirMurni, nilaiRemidi, kkm);
-  const nilaiAkhir = applyKatrolNilai(nilaiPascaRemidi, kkm, katrol);
+  const nilaiAkhir = applyKatrolNilai(nilaiPascaRemidi, kkm, katrol, nilaiAkhirMurni);
   const perluRemidi = nilaiAkhirMurni !== null && nilaiAkhirMurni < kkm;
   const remidi = isRemidi(nilaiPascaRemidi, kkm);
   const tuntasRemidi = perluRemidi && !remidi && nilaiPascaRemidi !== null;

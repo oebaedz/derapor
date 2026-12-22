@@ -59,8 +59,10 @@ import {
   computeNilaiBundle,
   isInputLengkap,
   isRemidi,
+  normalizeKatrolModeOverride,
   normalizeName,
   parseScoreValue,
+  resolveKatrolHanyaNonRemidi,
 } from './calculations.js';
 import {hashPin, signSessionToken, verifyPin, verifySessionToken} from './crypto.js';
 import {
@@ -1488,7 +1490,11 @@ export function createApiApp(): express.Express {
         ? findKonversiSourceMapel(activeMapels, konversiConfig)?.id || null
         : null;
     const katrolRule = showKatrolInInput
-      ? buildKatrolMap(katrolRes.rows, excludedKonversiMapelId).get(`${kelas}|${mapel.id}`) || null
+      ? buildKatrolMap(
+          katrolRes.rows,
+          excludedKonversiMapelId,
+          Boolean(pengaturan.katrol_hanya_non_remidi)
+        ).get(`${kelas}|${mapel.id}`) || null
       : null;
     const nilaiList = nilaiBundle.rows;
     const nilaiMap = new Map(nilaiList.map((n) => [n.siswa_id, n]));
@@ -1708,8 +1714,11 @@ export function createApiApp(): express.Express {
         ? findKonversiSourceMapel(activeMapels, konversiConfig)?.id || null
         : null;
     const katrolRule = showKatrolInInput
-      ? buildKatrolMap(katrolRes.rows, excludedKonversiMapelId).get(`${siswa.kelas}|${mapel.id}`) ||
-        null
+      ? buildKatrolMap(
+          katrolRes.rows,
+          excludedKonversiMapelId,
+          Boolean(pengaturan.katrol_hanya_non_remidi)
+        ).get(`${siswa.kelas}|${mapel.id}`) || null
       : null;
 
     const nextCalc = computeNilaiBundle({
@@ -1822,7 +1831,11 @@ export function createApiApp(): express.Express {
     const excludedKonversiMapelId = konversiConfig.aktif
       ? findKonversiSourceMapel(activeMapel, konversiConfig)?.id || null
       : null;
-    const katrolMap = buildKatrolMap(katrolRes.rows, excludedKonversiMapelId);
+    const katrolMap = buildKatrolMap(
+      katrolRes.rows,
+      excludedKonversiMapelId,
+      Boolean(pengaturan.katrol_hanya_non_remidi)
+    );
 
     const hasMonitoringAll =
       user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
@@ -2167,7 +2180,11 @@ export function createApiApp(): express.Express {
     const remidiExcludedMapelId = remidiKonversiConfig.aktif
       ? findKonversiSourceMapel(mapelRows, remidiKonversiConfig)?.id || null
       : null;
-    const remidiKatrolMap = buildKatrolMap(katrolRes.rows, remidiExcludedMapelId);
+    const remidiKatrolMap = buildKatrolMap(
+      katrolRes.rows,
+      remidiExcludedMapelId,
+      Boolean(pengaturan.katrol_hanya_non_remidi)
+    );
     const hasMonitoringAll =
       user.role === 'admin' || hasPermission(user, pengaturan, 'monitoring.kelengkapan_all');
 
@@ -2554,6 +2571,9 @@ export function createApiApp(): express.Express {
     }
     if (typeof req.body?.tampilkan_katrol_guru === 'boolean') {
       updates.tampilkan_katrol_guru = req.body.tampilkan_katrol_guru;
+    }
+    if (typeof req.body?.katrol_hanya_non_remidi === 'boolean') {
+      updates.katrol_hanya_non_remidi = req.body.katrol_hanya_non_remidi;
     }
     if (typeof req.body?.nama_sekolah === 'string' && req.body.nama_sekolah.trim()) {
       updates.nama_sekolah = req.body.nama_sekolah.trim().slice(0, 120);
@@ -6382,7 +6402,11 @@ export function createApiApp(): express.Express {
         : Promise.resolve({rows: [], migration_required: false}),
       dbListKatrolNilai(targetKelas),
     ]);
-    const katrolMap = buildKatrolMap(katrolRes.rows, konversiMapel?.id || null);
+    const katrolMap = buildKatrolMap(
+      katrolRes.rows,
+      konversiMapel?.id || null,
+      Boolean(pengaturan.katrol_hanya_non_remidi)
+    );
 
     const mapelById = new Map(activeMapels.map((m) => [m.id, m]));
     const formattedNilai = nilaiRows
@@ -6862,14 +6886,18 @@ export function createApiApp(): express.Express {
       ? findKonversiSourceMapel(activeMapels, konversiConfig)?.id || null
       : null;
     const katrolRule =
-      buildKatrolMap(katrolRes.rows, excludedKonversiMapelId).get(`${kelas}|${mapel.id}`) || null;
+      buildKatrolMap(
+        katrolRes.rows,
+        excludedKonversiMapelId,
+        Boolean(pengaturan.katrol_hanya_non_remidi)
+      ).get(`${kelas}|${mapel.id}`) || null;
 
     const nilaiBySiswa = new Map(nilaiList.map((n) => [n.siswa_id, n]));
     const students = studentBundle.rows.map((s) => {
       const n = nilaiBySiswa.get(s.id);
       const naMurni = computeNilaiAkhir(n?.sas ?? null, n?.rt ?? null, n?.rph ?? null, mapel.hanya_sas);
       const naPascaRemidi = computeEffectiveNilaiAkhir(naMurni, n?.nilai_remidi ?? null, mapel.kkm);
-      const na = applyKatrolNilai(naPascaRemidi, mapel.kkm, katrolRule);
+      const na = applyKatrolNilai(naPascaRemidi, mapel.kkm, katrolRule, naMurni);
       return {
         siswa_id: s.id,
         nama: s.nama,
@@ -7165,9 +7193,18 @@ export function createApiApp(): express.Express {
     const eligibleMapels = activeMapels.filter((m) => m.id !== excludedId);
     const eligibleMapelIdSet = new Set(eligibleMapels.map((m) => m.id));
 
+    const globalHanyaNonRemidi = Boolean(pengaturan.katrol_hanya_non_remidi);
     const activeCountByKelas = new Map<string, number>();
     for (const kName of kelasNames) activeCountByKelas.set(kName, 0);
-    const ruleByKey = new Map<string, {poin_tambah: number; batas_atas: number; updated_at?: string}>();
+    const ruleByKey = new Map<
+      string,
+      {
+        poin_tambah: number;
+        batas_atas: number;
+        mode_non_remidi: 'default' | 'non_remidi' | 'pasca_remidi';
+        updated_at?: string;
+      }
+    >();
     for (const r of katrolRes.rows) {
       if (!eligibleMapelIdSet.has(r.mapel_id)) continue;
       if (r.poin_tambah > 0) {
@@ -7177,6 +7214,7 @@ export function createApiApp(): express.Express {
         ruleByKey.set(`${r.kelas}|${r.mapel_id}`, {
           poin_tambah: r.poin_tambah,
           batas_atas: r.batas_atas > 0 ? r.batas_atas : 100,
+          mode_non_remidi: normalizeKatrolModeOverride(r.mode_non_remidi),
           updated_at: r.updated_at,
         });
       }
@@ -7201,32 +7239,63 @@ export function createApiApp(): express.Express {
 
     const rows: KatrolOverviewRow[] = eligibleMapels.map((m) => {
       const rawList = scoresByMapel.get(m.id) || [];
-      const pascaScores: number[] = [];
+      const scoreItems: Array<{pasca: number; murni: number}> = [];
       for (const item of rawList) {
         const naMurni = computeNilaiAkhir(item.sas, item.rt, item.rph, m.hanya_sas);
         const pasca = computeEffectiveNilaiAkhir(naMurni, item.nilai_remidi, m.kkm);
-        if (pasca !== null) pascaScores.push(pasca);
+        if (pasca !== null && naMurni !== null) {
+          scoreItems.push({pasca, murni: naMurni});
+        }
       }
+      const pascaScores = scoreItems.map((it) => it.pasca);
 
       const rule = selectedKelas ? ruleByKey.get(`${selectedKelas}|${m.id}`) : undefined;
       const poinTambah = rule?.poin_tambah ?? 0;
       const batasAtas = rule?.batas_atas ?? 100;
+      const modeNonRemidi = rule?.mode_non_remidi ?? 'default';
+      const effectiveNonRemidi = resolveKatrolHanyaNonRemidi(modeNonRemidi, globalHanyaNonRemidi);
       const effectiveCap = Math.min(100, Math.max(m.kkm, batasAtas));
 
-      const boostedScores = pascaScores.map(
-        (v) => applyKatrolNilai(v, m.kkm, poinTambah > 0 ? {poin_tambah: poinTambah, batas_atas: batasAtas} : null) ?? v
+      const boostedScores = scoreItems.map(
+        (it) =>
+          applyKatrolNilai(
+            it.pasca,
+            m.kkm,
+            poinTambah > 0
+              ? {
+                  poin_tambah: poinTambah,
+                  batas_atas: batasAtas,
+                  hanya_non_remidi: effectiveNonRemidi,
+                }
+              : null,
+            it.murni
+          ) ?? it.pasca
       );
 
       let totalTuntas = 0;
       let totalRemidi = 0;
+      let eksRemidiCount = 0;
+      let eksRemidiSkippedCount = 0;
       let mentokCount = 0;
       let terdampakCount = 0;
-      for (let i = 0; i < pascaScores.length; i++) {
-        const orig = pascaScores[i];
+      for (let i = 0; i < scoreItems.length; i++) {
+        const {pasca: orig, murni} = scoreItems[i];
         const next = boostedScores[i];
         if (orig >= m.kkm) {
           totalTuntas++;
-          if (poinTambah > 0 && orig < effectiveCap && Math.round(orig + poinTambah) > effectiveCap) {
+          const isEksRemidi = murni < m.kkm;
+          if (isEksRemidi) {
+            eksRemidiCount++;
+            if (poinTambah > 0 && effectiveNonRemidi) {
+              eksRemidiSkippedCount++;
+            }
+          }
+          if (
+            poinTambah > 0 &&
+            (!effectiveNonRemidi || !isEksRemidi) &&
+            orig < effectiveCap &&
+            Math.round(orig + poinTambah) > effectiveCap
+          ) {
             mentokCount++;
           }
         } else {
@@ -7250,9 +7319,13 @@ export function createApiApp(): express.Express {
         hanya_sas: m.hanya_sas,
         poin_tambah: poinTambah,
         batas_atas: batasAtas,
+        mode_non_remidi: modeNonRemidi,
+        effective_non_remidi: effectiveNonRemidi,
         total_siswa: siswaList.length,
         total_tuntas: totalTuntas,
         total_remidi: totalRemidi,
+        eks_remidi_count: eksRemidiCount,
+        eks_remidi_skipped_count: eksRemidiSkippedCount,
         rata_asli: rataAsli,
         rata_baru: rataBaru,
         min_asli: hasScores ? Math.min(...pascaScores) : null,
@@ -7262,6 +7335,7 @@ export function createApiApp(): express.Express {
         mentok_count: mentokCount,
         terdampak_count: terdampakCount,
         pasca_remidi_scores: pascaScores,
+        score_items: scoreItems,
         updated_at: rule?.updated_at ?? null,
       };
     });
@@ -7271,7 +7345,9 @@ export function createApiApp(): express.Express {
       kelas: selectedKelas,
       excluded_konversi_mapel_id: excludedId,
       excluded_konversi_mapel_nama: konversiMapel?.nama || null,
+      global_hanya_non_remidi: globalHanyaNonRemidi,
       migration_required: katrolRes.migration_required,
+      mode_migration_required: katrolRes.mode_migration_required,
       summary_by_kelas: kelasNames.map((kName) => ({
         kelas: kName,
         active_count: activeCountByKelas.get(kName) || 0,
@@ -7314,6 +7390,7 @@ export function createApiApp(): express.Express {
       mapel_id: string;
       poin_tambah: number;
       batas_atas: number;
+      mode_non_remidi: 'default' | 'non_remidi' | 'pasca_remidi';
       diubah_oleh: string;
     }> = [];
     const toDeleteMapelIds: string[] = [];
@@ -7327,7 +7404,7 @@ export function createApiApp(): express.Express {
       }
       if (konversiMapel && mapel.id === konversiMapel.id) {
         res.status(400).json({
-          error: `Mapel konversi Program Unggulan (${konversiMapel.nama}) tidak diizinkan untuk katrol nilai.`,
+          error: `Mapel konversi Program Unggulan (${konversiMapel.nama}) tidak diizinkan untuk kalibrasi nilai.`,
         });
         return;
       }
@@ -7358,6 +7435,8 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const modeNonRemidi = normalizeKatrolModeOverride(raw?.mode_non_remidi);
+
       if (poin === 0) {
         toDeleteMapelIds.push(mapel.id);
       } else {
@@ -7366,6 +7445,7 @@ export function createApiApp(): express.Express {
           mapel_id: mapel.id,
           poin_tambah: poin,
           batas_atas: batas,
+          mode_non_remidi: modeNonRemidi,
           diubah_oleh: user.id,
         });
       }
@@ -7385,13 +7465,14 @@ export function createApiApp(): express.Express {
       pelaku_nama: user.nama,
       pelaku_role: user.role,
       kelas,
-      ringkasan: `Memperbarui katrol nilai kelas ${kelas} (${toUpsert.length} mapel aktif, ${toDeleteMapelIds.length} dinonaktifkan)`,
+      ringkasan: `Memperbarui kalibrasi nilai kelas ${kelas} (${toUpsert.length} mapel aktif, ${toDeleteMapelIds.length} dinonaktifkan)`,
       detail: {
         aktif: toUpsert.map((r) => ({
           mapel_id: r.mapel_id,
           mapel_nama: mapelById.get(r.mapel_id)?.nama || r.mapel_id,
           poin_tambah: r.poin_tambah,
           batas_atas: r.batas_atas,
+          mode_non_remidi: r.mode_non_remidi,
         })),
         nonaktif_count: toDeleteMapelIds.length,
       },
@@ -7433,7 +7514,7 @@ export function createApiApp(): express.Express {
         : null;
       if (konversiMapel && mapel.id === konversiMapel.id) {
         res.status(400).json({
-          error: `Mapel konversi Program Unggulan (${konversiMapel.nama}) tidak diizinkan untuk katrol nilai.`,
+          error: `Mapel konversi Program Unggulan (${konversiMapel.nama}) tidak diizinkan untuk kalibrasi nilai.`,
         });
         return;
       }
@@ -7460,6 +7541,8 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const modeNonRemidi = normalizeKatrolModeOverride(req.body?.mode_non_remidi);
+
       const kelasNames = activeKelas.map((k) => k.nama);
       if (kelasNames.length === 0) {
         res.status(400).json({error: 'Belum ada kelas aktif.'});
@@ -7475,10 +7558,18 @@ export function createApiApp(): express.Express {
             mapel_id: mapel.id,
             poin_tambah: poin,
             batas_atas: batas,
+            mode_non_remidi: modeNonRemidi,
             diubah_oleh: user.id,
           }))
         );
       }
+
+      const modeLabel =
+        modeNonRemidi === 'non_remidi'
+          ? 'non-remidi'
+          : modeNonRemidi === 'pasca_remidi'
+            ? 'pasca-remidi'
+            : 'ikut global';
 
       void dbAppendActivityLog({
         kategori: 'pengaturan',
@@ -7490,9 +7581,14 @@ export function createApiApp(): express.Express {
         mapel_nama: mapel.nama,
         ringkasan:
           poin > 0
-            ? `Menyalin katrol ${mapel.nama} (+${poin}, maks ${batas}) ke ${kelasNames.length} kelas`
-            : `Menghapus katrol ${mapel.nama} dari seluruh ${kelasNames.length} kelas`,
-        detail: {poin_tambah: poin, batas_atas: batas, kelas_count: kelasNames.length},
+            ? `Menyalin kalibrasi ${mapel.nama} (+${poin}, maks ${batas}, mode ${modeLabel}) ke ${kelasNames.length} kelas`
+            : `Menghapus kalibrasi ${mapel.nama} dari seluruh ${kelasNames.length} kelas`,
+        detail: {
+          poin_tambah: poin,
+          batas_atas: batas,
+          mode_non_remidi: modeNonRemidi,
+          kelas_count: kelasNames.length,
+        },
       });
 
       res.json({
@@ -7500,6 +7596,7 @@ export function createApiApp(): express.Express {
         mapel_nama: mapel.nama,
         poin_tambah: poin,
         batas_atas: batas,
+        mode_non_remidi: modeNonRemidi,
         kelas_count: kelasNames.length,
       });
     }

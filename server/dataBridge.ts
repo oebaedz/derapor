@@ -3,6 +3,7 @@ import type {
   ActivityLogKategori,
   EkskulItem,
   GuruMapelMapping,
+  KatrolModeOverride,
   KelasItem,
   MapelItem,
   PengaturanData,
@@ -22,6 +23,7 @@ import type {
   WahaGroupItem,
   WahaLogItem,
 } from '../src/types.js';
+import {normalizeKatrolModeOverride, resolveKatrolHanyaNonRemidi} from './calculations.js';
 import {normalizeKonversiConfig} from '../src/lib/programKonversi.js';
 import {normalizeEydConfig} from '../src/lib/eydChecker.js';
 import {
@@ -162,6 +164,9 @@ function normalizePengaturanRow(
   const hasTampilkanKatrolColumn = Boolean(
     row && Object.prototype.hasOwnProperty.call(row, 'tampilkan_katrol_guru')
   );
+  const hasKatrolNonRemidiColumn = Boolean(
+    row && Object.prototype.hasOwnProperty.call(row, 'katrol_hanya_non_remidi')
+  );
   const hasEydConfigColumn = Boolean(
     row && Object.prototype.hasOwnProperty.call(row, 'eyd_config')
   );
@@ -178,6 +183,8 @@ function normalizePengaturanRow(
     template_massal_aktif: row?.template_massal_aktif ?? false,
     tampilkan_katrol_guru: row?.tampilkan_katrol_guru ?? false,
     tampilkan_katrol_guru_migration_required: Boolean(row && !hasTampilkanKatrolColumn),
+    katrol_hanya_non_remidi: row?.katrol_hanya_non_remidi ?? false,
+    katrol_hanya_non_remidi_migration_required: Boolean(row && !hasKatrolNonRemidiColumn),
     eyd_config: normalizeEydConfig(row?.eyd_config),
     eyd_config_migration_required: Boolean(row && !hasEydConfigColumn),
     nama_sekolah: row?.nama_sekolah || 'SMP Darul Lughah Wal Karomah',
@@ -258,6 +265,11 @@ export async function dbUpdatePengaturan(updates: Partial<PengaturanData>): Prom
       if (error.message.toLowerCase().includes('tampilkan_katrol_guru')) {
         throw new Error(
           'Kolom tampilkan_katrol_guru belum ada di database. Silakan jalankan supabase/migrations/20261220_saklar_tampilkan_katrol_guru.sql di Supabase SQL Editor.'
+        );
+      }
+      if (error.message.toLowerCase().includes('katrol_hanya_non_remidi')) {
+        throw new Error(
+          'Kolom katrol_hanya_non_remidi belum ada di database. Silakan jalankan supabase/migrations/20261221_katrol_mode_non_remidi.sql di Supabase SQL Editor.'
         );
       }
       if (error.message.toLowerCase().includes('eyd_config')) {
@@ -3551,6 +3563,8 @@ export async function dbRemoveEkskulMember(
 
 const KATROL_MIGRATION_HINT =
   'Tabel smf_katrol_nilai belum tersedia. Jalankan migrasi supabase/migrations/20261220_katrol_nilai.sql di Supabase SQL Editor.';
+const KATROL_MODE_MIGRATION_HINT =
+  'Kolom mode_non_remidi belum tersedia di tabel smf_katrol_nilai. Jalankan migrasi supabase/migrations/20261221_katrol_mode_non_remidi.sql di Supabase SQL Editor.';
 
 export interface DbKatrolNilaiRow {
   id: string;
@@ -3558,21 +3572,28 @@ export interface DbKatrolNilaiRow {
   mapel_id: string;
   poin_tambah: number;
   batas_atas: number;
+  mode_non_remidi: KatrolModeOverride;
   diubah_oleh?: string | null;
   updated_at?: string;
 }
 
 export function buildKatrolMap(
   rows: DbKatrolNilaiRow[],
-  excludedMapelId?: string | null
-): Map<string, {poin_tambah: number; batas_atas: number}> {
-  const map = new Map<string, {poin_tambah: number; batas_atas: number}>();
+  excludedMapelId?: string | null,
+  globalHanyaNonRemidi = false
+): Map<string, {poin_tambah: number; batas_atas: number; hanya_non_remidi: boolean}> {
+  const map = new Map<string, {poin_tambah: number; batas_atas: number; hanya_non_remidi: boolean}>();
   for (const r of rows) {
     if (excludedMapelId && r.mapel_id === excludedMapelId) continue;
     const poin = Number(r.poin_tambah) || 0;
     if (poin <= 0) continue;
     const batas = Number(r.batas_atas) > 0 ? Number(r.batas_atas) : 100;
-    map.set(`${r.kelas}|${r.mapel_id}`, {poin_tambah: poin, batas_atas: batas});
+    const override = normalizeKatrolModeOverride(r.mode_non_remidi);
+    map.set(`${r.kelas}|${r.mapel_id}`, {
+      poin_tambah: poin,
+      batas_atas: batas,
+      hanya_non_remidi: resolveKatrolHanyaNonRemidi(override, globalHanyaNonRemidi),
+    });
   }
   return map;
 }
@@ -3580,29 +3601,72 @@ export function buildKatrolMap(
 export async function dbListKatrolNilai(kelas?: string): Promise<{
   rows: DbKatrolNilaiRow[];
   migration_required: boolean;
+  mode_migration_required: boolean;
 }> {
   const supabase = requireSupabase();
   let query = supabase
     .from(SB_TABLES.katrol_nilai)
-    .select('id, kelas, mapel_id, poin_tambah, batas_atas, diubah_oleh, updated_at')
+    .select('id, kelas, mapel_id, poin_tambah, batas_atas, mode_non_remidi, diubah_oleh, updated_at')
     .order('kelas', {ascending: true});
   if (kelas) {
     query = query.eq('kelas', kelas);
   }
   const {data, error} = await query;
   if (error) {
+    if (
+      isMissingColumnError(error.message) &&
+      error.message.toLowerCase().includes('mode_non_remidi')
+    ) {
+      let fallbackQuery = supabase
+        .from(SB_TABLES.katrol_nilai)
+        .select('id, kelas, mapel_id, poin_tambah, batas_atas, diubah_oleh, updated_at')
+        .order('kelas', {ascending: true});
+      if (kelas) {
+        fallbackQuery = fallbackQuery.eq('kelas', kelas);
+      }
+      const fallbackRes = await fallbackQuery;
+      if (fallbackRes.error) {
+        if (
+          isMissingRelationError(fallbackRes.error.message) ||
+          isMissingColumnError(fallbackRes.error.message)
+        ) {
+          return {rows: [], migration_required: true, mode_migration_required: true};
+        }
+        throw new Error(fallbackRes.error.message);
+      }
+      return {
+        rows: ((fallbackRes.data || []) as Array<Record<string, unknown>>).map((r) => ({
+          id: String(r.id),
+          kelas: String(r.kelas),
+          mapel_id: String(r.mapel_id),
+          poin_tambah: Number(r.poin_tambah) || 0,
+          batas_atas: Number(r.batas_atas) > 0 ? Number(r.batas_atas) : 100,
+          mode_non_remidi: 'default' as KatrolModeOverride,
+          diubah_oleh: (r.diubah_oleh as string | null | undefined) ?? null,
+          updated_at: typeof r.updated_at === 'string' ? r.updated_at : undefined,
+        })),
+        migration_required: false,
+        mode_migration_required: true,
+      };
+    }
     if (isMissingRelationError(error.message) || isMissingColumnError(error.message)) {
-      return {rows: [], migration_required: true};
+      return {rows: [], migration_required: true, mode_migration_required: true};
     }
     throw new Error(error.message);
   }
   return {
-    rows: ((data || []) as DbKatrolNilaiRow[]).map((r) => ({
-      ...r,
+    rows: ((data || []) as Array<Record<string, unknown>>).map((r) => ({
+      id: String(r.id),
+      kelas: String(r.kelas),
+      mapel_id: String(r.mapel_id),
       poin_tambah: Number(r.poin_tambah) || 0,
       batas_atas: Number(r.batas_atas) > 0 ? Number(r.batas_atas) : 100,
+      mode_non_remidi: normalizeKatrolModeOverride(r.mode_non_remidi),
+      diubah_oleh: (r.diubah_oleh as string | null | undefined) ?? null,
+      updated_at: typeof r.updated_at === 'string' ? r.updated_at : undefined,
     })),
     migration_required: false,
+    mode_migration_required: false,
   };
 }
 
@@ -3612,6 +3676,7 @@ export async function dbUpsertKatrolNilaiRows(
     mapel_id: string;
     poin_tambah: number;
     batas_atas: number;
+    mode_non_remidi?: KatrolModeOverride;
     diubah_oleh: string;
   }>
 ): Promise<void> {
@@ -3623,6 +3688,7 @@ export async function dbUpsertKatrolNilaiRows(
     mapel_id: r.mapel_id,
     poin_tambah: r.poin_tambah,
     batas_atas: r.batas_atas,
+    mode_non_remidi: normalizeKatrolModeOverride(r.mode_non_remidi),
     diubah_oleh: r.diubah_oleh,
     updated_at: nowIso,
   }));
@@ -3630,6 +3696,12 @@ export async function dbUpsertKatrolNilaiRows(
     .from(SB_TABLES.katrol_nilai)
     .upsert(payload, {onConflict: 'kelas,mapel_id'});
   if (error) {
+    if (
+      isMissingColumnError(error.message) &&
+      error.message.toLowerCase().includes('mode_non_remidi')
+    ) {
+      throw new Error(KATROL_MODE_MIGRATION_HINT);
+    }
     if (isMissingRelationError(error.message) || isMissingColumnError(error.message)) {
       throw new Error(KATROL_MIGRATION_HINT);
     }
