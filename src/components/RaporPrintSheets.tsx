@@ -59,6 +59,15 @@ function hasValidNip(nip?: string): boolean {
   return Boolean(trimmed && trimmed !== '-');
 }
 
+function getNamaOrangTuaWali(s: SiswaIdentitas): string {
+  const clean = (v?: string) => {
+    const trimmed = (v || '').trim();
+    if (!trimmed || /^[-–—.]+$/.test(trimmed)) return '';
+    return trimmed;
+  };
+  return clean(s.nama_ayah) || clean(s.nama_ibu);
+}
+
 function chunkArray<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
@@ -980,7 +989,16 @@ export function RaporPrintSheets({
                                 <div aria-hidden="true">&nbsp;</div>
                                 <div>Orang Tua / Wali,</div>
                                 <div className="h-[18mm]" />
-                                <div className="font-bold">( .................................... )</div>
+                                {(() => {
+                                  const namaOrtu = getNamaOrangTuaWali(s);
+                                  return namaOrtu ? (
+                                    <div className="font-bold underline">{namaOrtu}</div>
+                                  ) : (
+                                    <div className="font-bold">
+                                      ( .................................... )
+                                    </div>
+                                  );
+                                })()}
                               </div>
 
                               <div className="text-center">
