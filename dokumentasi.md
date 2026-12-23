@@ -276,7 +276,7 @@ Panel **Admin** (`/admin`) terdiri atas sub-menu berikut *(sebagian tab dapat ta
 3. **Data Siswa:** tambah/edit/cari/filter siswa, **arsip lunak** otomatis jika siswa sudah memiliki nilai, serta pulihkan arsip.
 4. **Kelas & Mapel:** kelola kelas (urutan, rename cascade), mapel (KKM, urutan, *Hanya SAS*, kelompok *Umum/Mulok*, nama cetak rapor), dan sub-tab **Jadwal Ujian & Deadline RT/RPH**.
 5. **Kalibrasi Nilai** *(khusus Admin)*: atur `poin_tambah`, `batas_atas`, dan mode sasaran (`Ikut Global`, `Hanya Non-Remidi`, `Semua Pasca-Remidi`) per kelas & mapel dengan simulasi statistik langsung (rata-rata, min, maks, jumlah naik, mentok, dan eks-remidi dilewati).
-6. **Program Unggulan:** kelola daftar kelas *Kitab Kuning*, *Tahfizh*, *KANVAS*, pemetaan **Mentor KANVAS**, serta pengaturan **Konversi Nilai Otomatis** dari mapel sumber ke predikat Program Utama.
+6. **Program Unggulan:** kelola daftar kelas *Kitab Kuning*, *Tahfizh*, *KANVAS*, pemetaan **Mentor KANVAS**, pengaturan **Konversi Nilai Otomatis** dari mapel sumber ke predikat Program Utama, serta **Deskripsi P2AT** (bank deskripsi berbasis level progres siswa, impor level per siswa, pola kalimat per predikat, pratinjau, dan generate massal).
 7. **Ekstrakurikuler:** kelola master ekskul, urutan, pemetaan **Pembina Ekskul**, dan keanggotaan siswa.
 8. **Akun Guru:** kelola akun (`guru`, `panitia`, `admin`), NIP, kelas wali, nomor WA, aktif/nonaktif, buka kunci, reset PIN, serta tombol **Override Izin** per akun.
 9. **Pemetaan Guru:** atur pasangan `Guru + Kelas + Mapel`.
@@ -459,14 +459,15 @@ Pada **Admin → Setting & Profil Sekolah**:
 | `smf_guru_mapel` | Tabel | Pemetaan `(guru_id, kelas, mapel_id)`. |
 | `smf_nilai` | Tabel | Nilai per `(siswa_id, mapel_id)`: `sas`, `rt`, `rph`, `nilai_remidi`, `diubah_pada`, `diubah_oleh`. |
 | `smf_katrol_nilai` | Tabel | Aturan kalibrasi nilai per `(kelas, mapel_id)`: `poin_tambah`, `batas_atas`, `mode_non_remidi`. |
-| `smf_pengaturan` | Tabel | Konfigurasi baris tunggal `id = 1`: saklar operasional (termasuk `katrol_hanya_non_remidi`), profil sekolah, kepala sekolah, `konversi_program`, `waha_groups`, `akses_peran` (JSONB), `eyd_config` (JSONB). |
+| `smf_pengaturan` | Tabel | Konfigurasi baris tunggal `id = 1`: saklar operasional (termasuk `katrol_hanya_non_remidi`), profil sekolah, kepala sekolah, `konversi_program`, `template_deskripsi_p2at`, `waha_groups`, `akses_peran` (JSONB), `eyd_config` (JSONB). |
 | `smf_wa_logs` | Tabel | Riwayat pengiriman WA (`pengingat`, `wali_lengkap`, `ringkasan`, `broadcast`). |
 | `smf_tujuan_pembelajaran` | Tabel | Daftar TP per `(kelas, mapel_id)`. |
 | `smf_rapor_capaian_mapel` | Tabel | Pilihan TP tercapai/bimbingan & deskripsi capaian per `(siswa_id, mapel_id)`. |
 | `smf_rapor_profil_lulusan` | Tabel | 8 Dimensi Profil Lulusan per siswa. |
 | `smf_program_kelas` | Tabel | Daftar kelas Kitab Kuning, Tahfizh, dan KANVAS. |
+| `smf_program_level_deskripsi` | Tabel | Bank deskripsi P2AT per pasangan `(kelas_program, level)`. |
 | `smf_mentor_kanvas` | Tabel | Pemetaan mentor ke kelas KANVAS. |
-| `smf_rapor_program` | Tabel | Data Program Utama & KANVAS per siswa (`kategori`, `nilai_angka`, `predikat`, `keterangan`). |
+| `smf_rapor_program` | Tabel | Data Program Utama & KANVAS per siswa (`kategori`, `level_program`, `nilai_angka`, `predikat`, `keterangan`). |
 | `smf_ekskul` | Tabel | Master kegiatan ekstrakurikuler. |
 | `smf_pembina_ekskul` | Tabel | Pemetaan pembina ke ekskul. |
 | `smf_rapor_ekskul` | Tabel | Keanggotaan, predikat & keterangan ekskul per siswa. |
@@ -498,6 +499,7 @@ Pada **Admin → Setting & Profil Sekolah**:
 17. `20261220_saklar_tampilkan_katrol_guru.sql` — kolom `tampilkan_katrol_guru` pada `smf_pengaturan`.
 18. `20261221_eyd_config.sql` — kolom `eyd_config` (JSONB) pada `smf_pengaturan` *(sudah termasuk sub-objek `catatan_wali` — tidak perlu migrasi baru).*
 19. `20261221_katrol_mode_non_remidi.sql` — kolom `katrol_hanya_non_remidi` pada `smf_pengaturan` dan `mode_non_remidi` pada `smf_katrol_nilai`.
+20. `20261223_p2at_level_deskripsi.sql` — tabel `smf_program_level_deskripsi`, kolom `level_program` pada `smf_rapor_program`, dan kolom `template_deskripsi_p2at` pada `smf_pengaturan`.
 
 ---
 
@@ -613,6 +615,7 @@ Respons diharapkan `{ "success": true, "type": "text", "target": "...@c.us", "ht
 | `GET/POST/PATCH/DELETE` | `/api/admin/kelas`, `mapel`, `profiles`, `mappings`, `siswa`, `program-kelas`, `mentor-kanvas`, `ekskul`, `pembina-ekskul`, `ekskul-anggota` | Read: Admin/Panitia; Write: Admin | CRUD seluruh master data & pemetaan (termasuk `reorder`, `akses_override`, & `mapel-deadlines`). |
 | `GET/PATCH` | `/api/admin/siswa-identitas`, `/api/admin/siswa/:id/identitas` | Izin Identitas | Baca & ubah identitas Hal. 1 rapor siswa. |
 | `GET/PUT` | `/api/admin/program-siswa`, `/api/admin/program-siswa/batch`, `/api/admin/program-siswa/:siswaId` | Admin | Kelola penempatan program siswa. |
+| `GET/POST/DELETE` | `/api/admin/p2at-deskripsi`, `/import-bank`, `/bank/:id`, `/import-level`, `/generate` | Admin | Bank deskripsi P2AT, impor level siswa, pratinjau, & generate massal keterangan Program Utama. |
 | `GET/PUT` | `/api/admin/katrol-nilai` | Admin | Lihat & simpan aturan kalibrasi nilai per kelas/mapel. |
 | `POST` | `/api/admin/import/siswa-sas`, `identitas-siswa`, `guru`, `pemetaan`, `mapel`, `program-kelas`, `program-siswa`, `ekskul-anggota` | Admin | Impor massal format TSV. |
 | `POST/GET` | `/api/admin/waha/preview`, `send`, `logs` | Preview/Logs: Read; Send: Admin/Izin | Pratinjau, kirim broadcast & 50 log terakhir WAHA. |

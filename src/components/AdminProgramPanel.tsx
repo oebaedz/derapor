@@ -38,6 +38,7 @@ import type {
   SiswaIdentitas,
 } from '../types';
 import {AdminImportPanel} from './AdminImportPanel';
+import {AdminP2atDeskripsiPanel} from './AdminP2atDeskripsiPanel';
 import {useToast} from './ToastProvider';
 
 interface Props {
@@ -56,6 +57,7 @@ type ProgramSubMode =
   | 'pemetaan_siswa'
   | 'mentor_kanvas'
   | 'konversi'
+  | 'deskripsi_p2at'
   | 'impor_kelas'
   | 'impor_siswa';
 
@@ -626,6 +628,7 @@ export function AdminProgramPanel({
             {id: 'konversi', label: 'Set Konversi Nilai'},
             ...(!readOnly
               ? ([
+                  {id: 'deskripsi_p2at', label: 'Deskripsi P2AT'},
                   {id: 'impor_kelas', label: 'Impor Kelas Program (TSV)'},
                   {id: 'impor_siswa', label: 'Impor Pemetaan Siswa (TSV)'},
                 ] as Array<{id: ProgramSubMode; label: string}>)
@@ -1059,6 +1062,13 @@ export function AdminProgramPanel({
             void loadMasterProgramKelas(true);
             onDataChanged?.();
           }}
+        />
+      ) : !readOnly && mode === 'deskripsi_p2at' ? (
+        <AdminP2atDeskripsiPanel
+          pengaturan={pengaturan}
+          allSiswa={allSiswa}
+          onPengaturanChanged={onPengaturanChanged}
+          onDataChanged={onDataChanged}
         />
       ) : !readOnly && mode === 'impor_siswa' ? (
         <AdminImportPanel

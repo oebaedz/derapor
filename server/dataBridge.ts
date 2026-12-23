@@ -9,6 +9,7 @@ import type {
   PengaturanData,
   ProfilePublic,
   ProgramKelasItem,
+  ProgramLevelDeskripsiItem,
   RaporCapaianMapelItem,
   RaporCatatanItem,
   RaporEkskulItem,
@@ -25,6 +26,7 @@ import type {
 } from '../src/types.js';
 import {normalizeKatrolModeOverride, resolveKatrolHanyaNonRemidi} from './calculations.js';
 import {normalizeKonversiConfig} from '../src/lib/programKonversi.js';
+import {normalizeP2atTemplates} from '../src/lib/p2atDeskripsi.js';
 import {normalizeEydConfig} from '../src/lib/eydChecker.js';
 import {
   normalizeAccountOverride,
@@ -170,6 +172,9 @@ function normalizePengaturanRow(
   const hasEydConfigColumn = Boolean(
     row && Object.prototype.hasOwnProperty.call(row, 'eyd_config')
   );
+  const hasTemplateP2atColumn = Boolean(
+    row && Object.prototype.hasOwnProperty.call(row, 'template_deskripsi_p2at')
+  );
   return {
     id: 1,
     input_dibuka: row?.input_dibuka ?? true,
@@ -187,6 +192,8 @@ function normalizePengaturanRow(
     katrol_hanya_non_remidi_migration_required: Boolean(row && !hasKatrolNonRemidiColumn),
     eyd_config: normalizeEydConfig(row?.eyd_config),
     eyd_config_migration_required: Boolean(row && !hasEydConfigColumn),
+    template_deskripsi_p2at: normalizeP2atTemplates(row?.template_deskripsi_p2at),
+    template_deskripsi_p2at_migration_required: Boolean(row && !hasTemplateP2atColumn),
     nama_sekolah: row?.nama_sekolah || 'SMP Darul Lughah Wal Karomah',
     judul_sumatif: row?.judul_sumatif || 'Asesmen Sumatif Akhir Semester',
     nama_app: row?.nama_app || 'Nilai Sumatif',
@@ -275,6 +282,11 @@ export async function dbUpdatePengaturan(updates: Partial<PengaturanData>): Prom
       if (error.message.toLowerCase().includes('eyd_config')) {
         throw new Error(
           'Kolom eyd_config belum ada di database. Silakan jalankan supabase/migrations/20261221_eyd_config.sql di Supabase SQL Editor.'
+        );
+      }
+      if (error.message.toLowerCase().includes('template_deskripsi_p2at')) {
+        throw new Error(
+          'Kolom template_deskripsi_p2at belum ada di database. Silakan jalankan supabase/migrations/20261223_p2at_level_deskripsi.sql di Supabase SQL Editor.'
         );
       }
       if (error.message.toLowerCase().includes('deadline_remidi')) {
@@ -3742,3 +3754,199 @@ export async function dbDeleteKatrolNilaiByMapelAcrossClasses(
     throw new Error(error.message);
   }
 }
+
+const P2AT_DESKRIPSI_MIGRATION_HINT =
+  'Tabel smf_program_level_deskripsi atau kolom level_program belum tersedia. Jalankan migrasi supabase/migrations/20261223_p2at_level_deskripsi.sql di Supabase SQL Editor.';
+
+export async function dbListProgramLevelDeskripsi(): Promise<{
+  rows: ProgramLevelDeskripsiItem[];
+  migration_required: boolean;
+}> {
+  const supabase = requireSupabase();
+  try {
+    const rows = await fetchAllSupabaseRows<ProgramLevelDeskripsiItem>((from, to) =>
+      supabase
+        .from(SB_TABLES.program_level_deskripsi)
+        .select('id, kelas_program, level, deskripsi_mentah, urutan, created_at, updated_at')
+        .order('kelas_program', {ascending: true})
+        .order('urutan', {ascending: true})
+        .order('level', {ascending: true})
+        .range(from, to)
+    );
+    return {
+      rows: rows.map((r) => ({
+        ...r,
+        urutan: Number(r.urutan) || 0,
+      })),
+      migration_required: false,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (isMissingRelationError(msg) || isMissingColumnError(msg)) {
+      return {rows: [], migration_required: true};
+    }
+    throw err;
+  }
+}
+
+export async function dbUpsertProgramLevelDeskripsiRows(
+  rows: Array<{
+    kelas_program: string;
+    level: string;
+    deskripsi_mentah: string;
+    urutan: number;
+  }>
+): Promise<void> {
+  if (rows.length === 0) return;
+  const supabase = requireSupabase();
+  const nowIso = new Date().toISOString();
+  const payload = rows.map((r) => ({
+    kelas_program: r.kelas_program.trim(),
+    level: r.level.trim(),
+    deskripsi_mentah: r.deskripsi_mentah.trim(),
+    urutan: Number.isFinite(r.urutan) ? Math.round(r.urutan) : 0,
+    updated_at: nowIso,
+  }));
+  const CHUNK = 200;
+  for (let i = 0; i < payload.length; i += CHUNK) {
+    const {error} = await supabase
+      .from(SB_TABLES.program_level_deskripsi)
+      .upsert(payload.slice(i, i + CHUNK), {onConflict: 'kelas_program,level'});
+    if (error) {
+      if (isMissingRelationError(error.message) || isMissingColumnError(error.message)) {
+        throw new Error(P2AT_DESKRIPSI_MIGRATION_HINT);
+      }
+      throw new Error(error.message);
+    }
+  }
+}
+
+export async function dbDeleteProgramLevelDeskripsi(id: string): Promise<void> {
+  const supabase = requireSupabase();
+  const {error} = await supabase
+    .from(SB_TABLES.program_level_deskripsi)
+    .delete()
+    .eq('id', id);
+  if (error) {
+    if (isMissingRelationError(error.message) || isMissingColumnError(error.message)) {
+      throw new Error(P2AT_DESKRIPSI_MIGRATION_HINT);
+    }
+    throw new Error(error.message);
+  }
+}
+
+export async function dbListRaporProgramUtamaWithLevel(): Promise<{
+  rows: RaporProgramItem[];
+  level_migration_required: boolean;
+  migration_required: boolean;
+}> {
+  const supabase = requireSupabase();
+  try {
+    const rows = await fetchAllSupabaseRows<RaporProgramItem>((from, to) =>
+      supabase
+        .from(SB_TABLES.rapor_program)
+        .select(
+          'id, siswa_id, kategori, program, kelas_program, level_program, nilai_angka, predikat, keterangan, updated_at'
+        )
+        .eq('kategori', 'utama')
+        .order('siswa_id', {ascending: true})
+        .range(from, to)
+    );
+    return {
+      rows: rows.map((r) => ({...r, level_program: r.level_program || ''})),
+      level_migration_required: false,
+      migration_required: false,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (isMissingColumnError(msg) && msg.toLowerCase().includes('level_program')) {
+      const fallback = await dbListAllRaporProgram();
+      return {
+        rows: fallback.rows
+          .filter((r) => r.kategori === 'utama')
+          .map((r) => ({...r, level_program: ''})),
+        level_migration_required: true,
+        migration_required: fallback.migration_required,
+      };
+    }
+    if (isMissingRelationError(msg)) {
+      return {rows: [], level_migration_required: true, migration_required: true};
+    }
+    throw err;
+  }
+}
+
+export async function dbBatchUpdateRaporProgramLevel(
+  rows: Array<{siswa_id: string; level_program: string}>,
+  userId: string
+): Promise<number> {
+  if (rows.length === 0) return 0;
+  const supabase = requireSupabase();
+  const nowIso = new Date().toISOString();
+  let updated = 0;
+  const CONCURRENCY = 8;
+  for (let i = 0; i < rows.length; i += CONCURRENCY) {
+    const slice = rows.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      slice.map(async (r) => {
+        const {error} = await supabase
+          .from(SB_TABLES.rapor_program)
+          .update({
+            level_program: r.level_program.trim(),
+            diubah_oleh: userId,
+            updated_at: nowIso,
+          })
+          .eq('siswa_id', r.siswa_id)
+          .eq('kategori', 'utama');
+        if (error) {
+          if (isMissingColumnError(error.message) || isMissingRelationError(error.message)) {
+            throw new Error(P2AT_DESKRIPSI_MIGRATION_HINT);
+          }
+          throw new Error(error.message);
+        }
+        updated++;
+      })
+    );
+  }
+  return updated;
+}
+
+export async function dbBatchUpdateRaporProgramKeterangan(
+  rows: Array<{siswa_id: string; keterangan: string; predikat?: string}>,
+  userId: string
+): Promise<number> {
+  if (rows.length === 0) return 0;
+  const supabase = requireSupabase();
+  const nowIso = new Date().toISOString();
+  let updated = 0;
+  const CONCURRENCY = 8;
+  for (let i = 0; i < rows.length; i += CONCURRENCY) {
+    const slice = rows.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      slice.map(async (r) => {
+        const payload: Record<string, unknown> = {
+          keterangan: r.keterangan.trim(),
+          diubah_oleh: userId,
+          updated_at: nowIso,
+        };
+        if (r.predikat !== undefined && r.predikat.trim()) {
+          payload.predikat = r.predikat.trim();
+        }
+        const {error} = await supabase
+          .from(SB_TABLES.rapor_program)
+          .update(payload)
+          .eq('siswa_id', r.siswa_id)
+          .eq('kategori', 'utama');
+        if (error) {
+          if (isMissingRelationError(error.message)) {
+            throw new Error(P2AT_DESKRIPSI_MIGRATION_HINT);
+          }
+          throw new Error(error.message);
+        }
+        updated++;
+      })
+    );
+  }
+  return updated;
+}
+

@@ -184,6 +184,8 @@ export interface PengaturanData {
   katrol_hanya_non_remidi_migration_required?: boolean;
   eyd_config?: EydConfig;
   eyd_config_migration_required?: boolean;
+  template_deskripsi_p2at?: Record<string, string>;
+  template_deskripsi_p2at_migration_required?: boolean;
   nama_sekolah: string;
   judul_sumatif: string;
   nama_app: string;
@@ -509,6 +511,7 @@ export interface RaporProgramItem {
   kategori: RaporProgramKategori;
   program: RaporProgramNama;
   kelas_program: string;
+  level_program?: string;
   nilai_angka?: number | null;
   predikat: string;
   keterangan: string;
@@ -819,3 +822,50 @@ export interface KatrolAdminResponse {
   summary_by_kelas: KatrolSummaryByKelas[];
   rows: KatrolOverviewRow[];
 }
+
+export interface ProgramLevelDeskripsiItem {
+  id: string;
+  kelas_program: string;
+  level: string;
+  deskripsi_mentah: string;
+  urutan: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type P2atPreviewStatus =
+  | 'siap'
+  | 'terisi'
+  | 'no_nilai'
+  | 'no_kelas_program'
+  | 'no_level'
+  | 'no_bank';
+
+export interface P2atGeneratePreviewRow {
+  siswa_id: string;
+  nisn: string;
+  nama: string;
+  kelas: string;
+  program: 'Kitab Kuning' | 'Tahfizh' | '';
+  kelas_program: string;
+  level_program: string;
+  nilai_p2at: number | null;
+  predikat: string;
+  existing_keterangan: string;
+  raw_deskripsi: string;
+  generated_deskripsi: string;
+  status: P2atPreviewStatus;
+}
+
+export interface P2atAdminOverviewResponse {
+  kelas_list: string[];
+  konversi_mapel_nama: string | null;
+  konversi_config: KonversiProgramConfig;
+  templates: Record<string, string>;
+  bank: ProgramLevelDeskripsiItem[];
+  rows: P2atGeneratePreviewRow[];
+  bank_migration_required: boolean;
+  level_migration_required: boolean;
+  template_migration_required: boolean;
+}
+

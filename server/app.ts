@@ -22,6 +22,9 @@ import type {
   LegerStudentRow,
   MapelItem,
   MentorKanvasMapping,
+  P2atAdminOverviewResponse,
+  P2atGeneratePreviewRow,
+  P2atPreviewStatus,
   PembinaEkskulMapping,
   ProgramKelasItem,
   RaporKelasStatusType,
@@ -36,6 +39,7 @@ import type {
   WaliReminderPreviewResponse,
   WaliReminderTeacherItem,
 } from '../src/types.js';
+import {composeP2atDeskripsi, normalizeP2atTemplates} from '../src/lib/p2atDeskripsi.js';
 import {
   convertNilaiToPredikat,
   findKonversiSourceMapel,
@@ -137,6 +141,11 @@ import {
   dbReactivateSiswaByIds,
   dbRemoveEkskulMember,
   dbReorderEkskul,
+  dbBatchUpdateRaporProgramKeterangan,
+  dbBatchUpdateRaporProgramLevel,
+  dbDeleteProgramLevelDeskripsi,
+  dbListProgramLevelDeskripsi,
+  dbListRaporProgramUtamaWithLevel,
   dbReorderKelas,
   dbReorderMapel,
   dbReorderProgramKelas,
@@ -159,6 +168,7 @@ import {
   dbUpsertMapel,
   dbUpsertNilai,
   dbUpsertProgramKelas,
+  dbUpsertProgramLevelDeskripsiRows,
   dbUpsertRaporKelasStatus,
   normalizeMapelKelompok,
   normalizeWahaGroups,
@@ -2679,6 +2689,9 @@ export function createApiApp(): express.Express {
     }
     if (req.body?.eyd_config && typeof req.body.eyd_config === 'object') {
       updates.eyd_config = normalizeEydConfig(req.body.eyd_config);
+    }
+    if (req.body?.template_deskripsi_p2at && typeof req.body.template_deskripsi_p2at === 'object') {
+      updates.template_deskripsi_p2at = normalizeP2atTemplates(req.body.template_deskripsi_p2at);
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'waha_groups')) {
       const rawGroups = req.body?.waha_groups;
@@ -7598,6 +7611,379 @@ export function createApiApp(): express.Express {
         batas_atas: batas,
         mode_non_remidi: modeNonRemidi,
         kelas_count: kelasNames.length,
+      });
+    }
+  );
+
+  // Admin Deskripsi P2AT berbasis Level Progres (terpisah dari kelas_program)
+  const buildP2atOverview = async (kelasFilter?: string): Promise<P2atAdminOverviewResponse> => {
+    const [pengaturan, activeKelas, activeMapels, bankRes, progRes, siswaBundle] =
+      await Promise.all([
+        dbGetPengaturan(),
+        dbListKelas(true),
+        dbListMapel(true),
+        dbListProgramLevelDeskripsi(),
+        dbListRaporProgramUtamaWithLevel(),
+        dbListSiswaIdentitas(kelasFilter || undefined, true),
+      ]);
+
+    const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+    const konversiMapel = konversiConfig.aktif
+      ? findKonversiSourceMapel(activeMapels, konversiConfig)
+      : null;
+    const templates = normalizeP2atTemplates(pengaturan.template_deskripsi_p2at);
+
+    const siswaIds = siswaBundle.rows.map((s) => s.id);
+    const nilaiList =
+      konversiMapel && siswaIds.length > 0
+        ? await dbListNilai({mapelId: konversiMapel.id, siswaIds})
+        : [];
+    const nilaiBySiswa = new Map(nilaiList.map((n) => [n.siswa_id, n]));
+    const progBySiswa = new Map(progRes.rows.map((p) => [p.siswa_id, p]));
+
+    const bankLookup = new Map<string, string>();
+    for (const b of bankRes.rows) {
+      const key = `${normalizeName(b.kelas_program)}|${normalizeName(b.level)}`;
+      bankLookup.set(key, b.deskripsi_mentah);
+    }
+
+    const kelasOrder = new Map(activeKelas.map((k, idx) => [k.nama, k.urutan ?? idx]));
+    const sortedStudents = [...siswaBundle.rows].sort((a, b) => {
+      const ka = kelasOrder.get(a.kelas) ?? 9999;
+      const kb = kelasOrder.get(b.kelas) ?? 9999;
+      if (ka !== kb) return ka - kb;
+      return a.nama.localeCompare(b.nama, 'id');
+    });
+
+    const rows: P2atGeneratePreviewRow[] = sortedStudents.map((s) => {
+      const prog = progBySiswa.get(s.id);
+      const kelasProgram = (prog?.kelas_program || '').trim();
+      const levelProgram = (prog?.level_program || '').trim();
+      const existingKeterangan = (prog?.keterangan || '').trim();
+
+      let nilaiP2at: number | null = null;
+      let predikat = '';
+      if (konversiMapel) {
+        const nRow = nilaiBySiswa.get(s.id);
+        const naMurni = computeNilaiAkhir(
+          nRow?.sas ?? null,
+          nRow?.rt ?? null,
+          nRow?.rph ?? null,
+          konversiMapel.hanya_sas
+        );
+        nilaiP2at = computeEffectiveNilaiAkhir(naMurni, nRow?.nilai_remidi ?? null, konversiMapel.kkm);
+        predikat = convertNilaiToPredikat(nilaiP2at, konversiConfig);
+      } else {
+        predikat = (prog?.predikat || '').trim();
+      }
+
+      const rawDeskripsi =
+        kelasProgram && levelProgram
+          ? bankLookup.get(`${normalizeName(kelasProgram)}|${normalizeName(levelProgram)}`) || ''
+          : '';
+      const generatedDeskripsi =
+        rawDeskripsi && predikat
+          ? composeP2atDeskripsi({
+              rawDeskripsi,
+              predikat,
+              level: levelProgram,
+              kelasProgram,
+              templates,
+            })
+          : '';
+
+      let status: P2atPreviewStatus;
+      if (!kelasProgram) {
+        status = 'no_kelas_program';
+      } else if (!levelProgram) {
+        status = 'no_level';
+      } else if (!rawDeskripsi) {
+        status = 'no_bank';
+      } else if (!predikat) {
+        status = 'no_nilai';
+      } else if (existingKeterangan) {
+        status = 'terisi';
+      } else {
+        status = 'siap';
+      }
+
+      return {
+        siswa_id: s.id,
+        nisn: s.nisn || '',
+        nama: s.nama,
+        kelas: s.kelas,
+        program:
+          prog?.program === 'Kitab Kuning' || prog?.program === 'Tahfizh' ? prog.program : '',
+        kelas_program: kelasProgram,
+        level_program: levelProgram,
+        nilai_p2at: nilaiP2at,
+        predikat,
+        existing_keterangan: existingKeterangan,
+        raw_deskripsi: rawDeskripsi,
+        generated_deskripsi: generatedDeskripsi,
+        status,
+      };
+    });
+
+    return {
+      kelas_list: activeKelas.map((k) => k.nama),
+      konversi_mapel_nama: konversiMapel?.nama || null,
+      konversi_config: konversiConfig,
+      templates,
+      bank: bankRes.rows,
+      rows,
+      bank_migration_required: bankRes.migration_required,
+      level_migration_required: progRes.level_migration_required,
+      template_migration_required: Boolean(pengaturan.template_deskripsi_p2at_migration_required),
+    };
+  };
+
+  app.get('/api/admin/p2at-deskripsi', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const kelasParam = String(req.query.kelas || '').trim();
+    const kelasFilter = kelasParam && kelasParam !== 'ALL' ? kelasParam : undefined;
+    const overview = await buildP2atOverview(kelasFilter);
+    res.json(overview);
+  });
+
+  app.post(
+    '/api/admin/p2at-deskripsi/import-bank',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthedRequest, res) => {
+      const user = req.user!;
+      const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+      if (rows.length === 0) {
+        res.status(400).json({error: 'Tidak ada baris bank deskripsi untuk diimpor.'});
+        return;
+      }
+
+      const dedup = new Map<
+        string,
+        {kelas_program: string; level: string; deskripsi_mentah: string; urutan: number}
+      >();
+      const errors: string[] = [];
+
+      rows.forEach((raw: Record<string, unknown>, idx: number) => {
+        const kelasProgram = String(raw?.kelas_program || '').trim().slice(0, 80);
+        const level = String(raw?.level || '').trim().slice(0, 80);
+        const deskripsi = String(raw?.deskripsi || raw?.deskripsi_mentah || '').trim().slice(0, 500);
+        const rawUrutan = raw?.urutan;
+        const urutanParsed =
+          rawUrutan !== undefined && rawUrutan !== null && String(rawUrutan).trim() !== ''
+            ? Number(rawUrutan)
+            : idx + 1;
+        const urutan = Number.isFinite(urutanParsed) ? Math.round(urutanParsed) : idx + 1;
+
+        if (!kelasProgram || !level || !deskripsi) {
+          errors.push(
+            `Baris ${idx + 1}: Kelas Program, Level, dan Deskripsi wajib diisi lengkap.`
+          );
+          return;
+        }
+        dedup.set(`${normalizeName(kelasProgram)}|${normalizeName(level)}`, {
+          kelas_program: kelasProgram,
+          level,
+          deskripsi_mentah: deskripsi,
+          urutan,
+        });
+      });
+
+      const toUpsert = Array.from(dedup.values());
+      if (toUpsert.length > 0) {
+        await dbUpsertProgramLevelDeskripsiRows(toUpsert);
+        void dbAppendActivityLog({
+          kategori: 'pengaturan',
+          aksi: 'impor_bank_deskripsi_p2at',
+          pelaku_id: user.id,
+          pelaku_nama: user.nama,
+          pelaku_role: user.role,
+          ringkasan: `Mengimpor ${toUpsert.length} baris bank deskripsi P2AT`,
+          detail: {count: toUpsert.length},
+        });
+      }
+
+      res.json({upserted: toUpsert.length, errors});
+    }
+  );
+
+  app.delete(
+    '/api/admin/p2at-deskripsi/bank/:id',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthedRequest, res) => {
+      const id = String(req.params.id || '').trim();
+      if (!id) {
+        res.status(400).json({error: 'ID item bank deskripsi tidak valid.'});
+        return;
+      }
+      await dbDeleteProgramLevelDeskripsi(id);
+      res.json({deleted: true, id});
+    }
+  );
+
+  app.post(
+    '/api/admin/p2at-deskripsi/import-level',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthedRequest, res) => {
+      const user = req.user!;
+      const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+      if (rows.length === 0) {
+        res.status(400).json({error: 'Tidak ada baris level progres siswa untuk diimpor.'});
+        return;
+      }
+
+      const [siswaBundle, progRes] = await Promise.all([
+        dbListSiswaIdentitas(undefined, false),
+        dbListRaporProgramUtamaWithLevel(),
+      ]);
+      if (progRes.level_migration_required) {
+        res.status(400).json({
+          error:
+            'Kolom level_program belum tersedia di smf_rapor_program. Jalankan supabase/migrations/20261223_p2at_level_deskripsi.sql di Supabase SQL Editor.',
+        });
+        return;
+      }
+
+      const siswaByNisn = new Map<string, {id: string; nama: string; kelas: string}>();
+      const siswaByKelasNama = new Map<string, {id: string; nama: string; kelas: string}>();
+      for (const s of siswaBundle.rows) {
+        const cleanNisn = normalizeNisn(s.nisn);
+        if (cleanNisn && !siswaByNisn.has(cleanNisn)) {
+          siswaByNisn.set(cleanNisn, {id: s.id, nama: s.nama, kelas: s.kelas});
+        }
+        siswaByKelasNama.set(`${s.kelas}|${normalizeName(s.nama)}`, {
+          id: s.id,
+          nama: s.nama,
+          kelas: s.kelas,
+        });
+      }
+
+      const mappedUtamaSet = new Set(
+        progRes.rows.filter((p) => (p.kelas_program || '').trim()).map((p) => p.siswa_id)
+      );
+
+      const updatesMap = new Map<string, {siswa_id: string; level_program: string}>();
+      let matchedByNisn = 0;
+      let matchedByName = 0;
+      const errors: string[] = [];
+
+      rows.forEach((raw: Record<string, unknown>, idx: number) => {
+        const cleanNisn = normalizeNisn(raw?.nisn);
+        const kelas = String(raw?.kelas || '').trim();
+        const nama = String(raw?.nama || '').trim();
+        const level = String(raw?.level || '').trim().slice(0, 80);
+
+        if (!level) {
+          errors.push(`Baris ${idx + 1}: Kolom Level wajib diisi untuk "${nama || cleanNisn || '-'}".`);
+          return;
+        }
+
+        const byNisn = cleanNisn ? siswaByNisn.get(cleanNisn) : undefined;
+        const byName =
+          kelas && nama ? siswaByKelasNama.get(`${kelas}|${normalizeName(nama)}`) : undefined;
+        const matched = byNisn || byName;
+
+        if (!matched) {
+          errors.push(
+            `Baris ${idx + 1}: Siswa "${nama || '-'}" (NISN: ${cleanNisn || '-'}, Kelas: ${kelas || '-'}) tidak ditemukan.`
+          );
+          return;
+        }
+        if (!mappedUtamaSet.has(matched.id)) {
+          errors.push(
+            `Baris ${idx + 1}: ${matched.nama} (${matched.kelas}) belum dipetakan ke Kelas Program Utama (Kitab Kuning / Tahfizh).`
+          );
+          return;
+        }
+
+        if (!updatesMap.has(matched.id)) {
+          if (byNisn) matchedByNisn++;
+          else matchedByName++;
+        }
+        updatesMap.set(matched.id, {siswa_id: matched.id, level_program: level});
+      });
+
+      const updates = Array.from(updatesMap.values());
+      const updatedCount = await dbBatchUpdateRaporProgramLevel(updates, user.id);
+
+      if (updatedCount > 0) {
+        void dbAppendActivityLog({
+          kategori: 'pengaturan',
+          aksi: 'impor_level_p2at',
+          pelaku_id: user.id,
+          pelaku_nama: user.nama,
+          pelaku_role: user.role,
+          ringkasan: `Mengimpor level progres P2AT untuk ${updatedCount} siswa`,
+          detail: {updated_count: updatedCount, matched_by_nisn: matchedByNisn, matched_by_name: matchedByName},
+        });
+      }
+
+      res.json({
+        updated: updatedCount,
+        matched_by_nisn: matchedByNisn,
+        matched_by_name: matchedByName,
+        errors,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/p2at-deskripsi/generate',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthedRequest, res) => {
+      const user = req.user!;
+      const rawKelas = String(req.body?.kelas || '').trim();
+      const kelasFilter = rawKelas && rawKelas !== 'ALL' ? rawKelas : undefined;
+      const overwrite = Boolean(req.body?.overwrite);
+      const selectedIds = Array.isArray(req.body?.student_ids)
+        ? new Set(req.body.student_ids.map((id: unknown) => String(id)))
+        : null;
+
+      const overview = await buildP2atOverview(kelasFilter);
+      if (overview.bank_migration_required || overview.level_migration_required) {
+        res.status(400).json({
+          error:
+            'Migrasi deskripsi P2AT belum dijalankan. Jalankan supabase/migrations/20261223_p2at_level_deskripsi.sql di Supabase SQL Editor.',
+        });
+        return;
+      }
+
+      const targets = overview.rows.filter((r) => {
+        if (selectedIds && !selectedIds.has(r.siswa_id)) return false;
+        if (!r.generated_deskripsi) return false;
+        if (r.status === 'siap') return true;
+        if (r.status === 'terisi' && overwrite) return true;
+        return false;
+      });
+
+      const updatedCount = await dbBatchUpdateRaporProgramKeterangan(
+        targets.map((r) => ({
+          siswa_id: r.siswa_id,
+          keterangan: r.generated_deskripsi,
+          predikat: r.predikat || undefined,
+        })),
+        user.id
+      );
+
+      if (updatedCount > 0) {
+        void dbAppendActivityLog({
+          kategori: 'pengaturan',
+          aksi: 'generate_deskripsi_p2at',
+          pelaku_id: user.id,
+          pelaku_nama: user.nama,
+          pelaku_role: user.role,
+          kelas: kelasFilter || undefined,
+          ringkasan: `Generate deskripsi P2AT untuk ${updatedCount} siswa${kelasFilter ? ` kelas ${kelasFilter}` : ''}${overwrite ? ' (timpa isi lama)' : ''}`,
+          detail: {updated_count: updatedCount, overwrite, kelas: kelasFilter || 'ALL'},
+        });
+      }
+
+      res.json({
+        updated: updatedCount,
+        skipped: overview.rows.length - targets.length,
+        overwrite,
       });
     }
   );
