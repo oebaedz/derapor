@@ -732,28 +732,68 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
 
   const handleBulkApplyTemplateToEmpty = () => {
     if (!templateMassalAktif || !canEdit || tpList.length === 0) return;
-    let updatedCount = 0;
+    const emptyStudents = students.filter((s) => {
+      const cur = drafts[s.siswa_id];
+      return !cur || cur.deskripsi_capaian.trim().length === 0;
+    });
+    if (emptyStudents.length === 0) {
+      toast.info('Semua siswa sudah memiliki deskripsi capaian kompetensi.');
+      return;
+    }
+
+    const tpIds = tpList.map((t) => t.id);
+    const buildVariedPairs = (count: number): Array<[string, string]> => {
+      if (tpIds.length < 2 || count <= 0) return [];
+      const allPairs: Array<[string, string]> = [];
+      for (let i = 0; i < tpIds.length; i++) {
+        for (let j = 0; j < tpIds.length; j++) {
+          if (i !== j) allPairs.push([tpIds[i], tpIds[j]]);
+        }
+      }
+      const shuffle = <T,>(arr: T[]): T[] => {
+        const copy = [...arr];
+        for (let i = copy.length - 1; i > 0; i--) {
+          const r = Math.floor(Math.random() * (i + 1));
+          [copy[i], copy[r]] = [copy[r], copy[i]];
+        }
+        return copy;
+      };
+      const result: Array<[string, string]> = [];
+      let pool: Array<[string, string]> = [];
+      let prevKey = '';
+      while (result.length < count) {
+        if (pool.length === 0) {
+          pool = shuffle(allPairs);
+          if (prevKey && pool.length > 1 && `${pool[0][0]}|${pool[0][1]}` === prevKey) {
+            const swapIdx = 1 + Math.floor(Math.random() * (pool.length - 1));
+            [pool[0], pool[swapIdx]] = [pool[swapIdx], pool[0]];
+          }
+        }
+        const pair = pool.shift()!;
+        result.push(pair);
+        prevKey = `${pair[0]}|${pair[1]}`;
+      }
+      return result;
+    };
+
+    const assignedPairs = buildVariedPairs(emptyStudents.length);
+    const emptyIndexBySiswa = new Map(emptyStudents.map((s, idx) => [s.siswa_id, idx]));
+
     setDrafts((prev) => {
       const next = {...prev};
-      for (const s of students) {
-        const cur = next[s.siswa_id] || {
-          siswa_id: s.siswa_id,
-          tp_tercapai_ids: [],
-          tp_bimbingan_ids: [],
-          deskripsi_capaian: '',
-        };
-        if (cur.deskripsi_capaian.trim().length > 0) continue;
-
+      for (const s of emptyStudents) {
+        const idx = emptyIndexBySiswa.get(s.siswa_id) ?? 0;
         let tercapaiIds: string[];
         let bimbinganIds: string[];
-        if (s.remidi && tpList.length >= 2) {
-          tercapaiIds = tpList.slice(0, tpList.length - 1).map((t) => t.id);
-          bimbinganIds = [tpList[tpList.length - 1].id];
-        } else if (s.remidi && tpList.length === 1) {
+        if (tpIds.length >= 2) {
+          const [baikId, bimbinganId] = assignedPairs[idx];
+          tercapaiIds = [baikId];
+          bimbinganIds = [bimbinganId];
+        } else if (s.remidi) {
           tercapaiIds = [];
-          bimbinganIds = [tpList[0].id];
+          bimbinganIds = [tpIds[0]];
         } else {
-          tercapaiIds = tpList.map((t) => t.id);
+          tercapaiIds = [tpIds[0]];
           bimbinganIds = [];
         }
 
@@ -763,16 +803,19 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
           tp_bimbingan_ids: bimbinganIds,
           deskripsi_capaian: composeCapaianDeskripsi(tpList, tercapaiIds, bimbinganIds),
         };
-        updatedCount++;
       }
       return next;
     });
 
-    if (updatedCount > 0) {
-      setDirty(true);
-      toast.info(`Capaian otomatis disusun untuk ${updatedCount} siswa yang masih kosong.`);
+    setDirty(true);
+    if (tpIds.length >= 2) {
+      toast.info(
+        `Capaian otomatis disusun acak (1 TP Baik & 1 TP Bimbingan) untuk ${emptyStudents.length} siswa yang masih kosong.`
+      );
     } else {
-      toast.info('Semua siswa sudah memiliki deskripsi capaian kompetensi.');
+      toast.info(
+        `Capaian otomatis disusun untuk ${emptyStudents.length} siswa yang masih kosong (tambahkan minimal 2 TP agar Baik & Bimbingan bervariasi).`
+      );
     }
   };
 
