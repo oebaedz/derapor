@@ -74,11 +74,13 @@ export function AdminImportPanel({
   const [submitting, setSubmitting] = useState(false);
   const [resultMsg, setResultMsg] = useState('');
   const [errorList, setErrorList] = useState<string[]>([]);
+  const [previewFilter, setPreviewFilter] = useState<'all' | 'issues'>('all');
 
   useEffect(() => {
     setRawText('');
     setResultMsg('');
     setErrorList([]);
+    setPreviewFilter('all');
   }, [fixedKind]);
 
   const parsed = useMemo(() => {
@@ -419,6 +421,34 @@ export function AdminImportPanel({
     ekskulAnggotaColumnLayout,
     studentLookup,
   ]);
+
+  const previewRows = useMemo(() => {
+    const entries = parsed.rows.map((row, idx) => ({
+      row,
+      idx,
+      matchInfo: studentMatchPreview?.rowStatuses[idx],
+    }));
+    if (previewFilter === 'issues' && studentMatchPreview) {
+      return entries.filter(
+        (entry) =>
+          entry.matchInfo?.status === 'baru' ||
+          entry.matchInfo?.status === 'tidak_ditemukan'
+      );
+    }
+    return entries;
+  }, [parsed.rows, previewFilter, studentMatchPreview]);
+
+  const previewIssueCount = studentMatchPreview
+    ? kind === 'program_siswa' || kind === 'ekskul_anggota'
+      ? studentMatchPreview.countNotFound
+      : studentMatchPreview.countBaru
+    : 0;
+
+  useEffect(() => {
+    if (previewFilter === 'issues' && previewIssueCount === 0) {
+      setPreviewFilter('all');
+    }
+  }, [previewFilter, previewIssueCount]);
 
   const handleLoadSample = () => {
     setResultMsg('');
@@ -796,6 +826,7 @@ export function AdminImportPanel({
                   setRawText('');
                   setResultMsg('');
                   setErrorList([]);
+                  setPreviewFilter('all');
                 }}
                 className={`min-h-[36px] px-3 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   kind === t.id
@@ -951,28 +982,6 @@ export function AdminImportPanel({
               </label>
             </div>
           )}
-          {kind === 'ekskul_anggota' && (
-            <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoCreateEkskul}
-                  onChange={(e) => setAutoCreateEkskul(e.target.checked)}
-                  className="w-4 h-4 accent-teal-700"
-                />
-                <span>Buat master ekstrakurikuler baru otomatis jika belum ada</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={replaceEkskulMembers}
-                  onChange={(e) => setReplaceEkskulMembers(e.target.checked)}
-                  className="w-4 h-4 accent-teal-700"
-                />
-                <span>Ganti daftar anggota lama pada ekstrakurikuler yang ada di file impor</span>
-              </label>
-            </div>
-          )}
           {kind === 'guru' && (
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
@@ -1035,11 +1044,43 @@ export function AdminImportPanel({
                       Siswa Baru: {studentMatchPreview.countBaru}
                     </span>
                   )}
+                  <span aria-hidden="true" className="text-slate-300">·</span>
+                  <span className="text-slate-500">
+                    Menampilkan {previewRows.length === parsed.rows.length ? `semua ${parsed.rows.length}` : `${previewRows.length} dari ${parsed.rows.length}`} baris
+                  </span>
                 </div>
               ) : (
-                <p className="text-[11px] text-slate-500">
-                  Menampilkan maksimal 20 baris pertama sebelum disimpan.
+                <p className="text-[11px] text-slate-500 tabular-nums">
+                  Menampilkan semua {parsed.rows.length} baris sebelum disimpan.
                 </p>
+              )}
+              {studentMatchPreview && previewIssueCount > 0 && (
+                <div className="inline-flex items-center gap-1 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewFilter('all')}
+                    className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      previewFilter === 'all'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Semua ({parsed.rows.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewFilter('issues')}
+                    className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      previewFilter === 'issues'
+                        ? 'bg-amber-700 text-white border-amber-700'
+                        : 'bg-white text-amber-800 border-amber-200 hover:bg-amber-50'
+                    }`}
+                  >
+                    {kind === 'program_siswa' || kind === 'ekskul_anggota'
+                      ? `Tidak Ditemukan (${previewIssueCount})`
+                      : `Siswa Baru (${previewIssueCount})`}
+                  </button>
+                </div>
               )}
             </div>
             <button
@@ -1077,24 +1118,23 @@ export function AdminImportPanel({
               </div>
             )}
 
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[480px]">
             <table className="w-full text-left border-collapse text-[11px] sm:text-xs">
-              <thead>
+              <thead className="sticky top-0 z-10">
                 <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-700">
-                  <th className="py-2 px-3 w-10">#</th>
+                  <th className="py-2 px-3 w-10 bg-slate-50">#</th>
                   {studentMatchPreview && (
-                    <th className="py-2 px-3 whitespace-nowrap">Kecocokan</th>
+                    <th className="py-2 px-3 whitespace-nowrap bg-slate-50">Kecocokan</th>
                   )}
                   {parsed.headers.map((h, i) => (
-                    <th key={i} className="py-2 px-3 whitespace-nowrap">
+                    <th key={i} className="py-2 px-3 whitespace-nowrap bg-slate-50">
                       {h}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {parsed.rows.slice(0, 20).map((row, rIdx) => {
-                  const matchInfo = studentMatchPreview?.rowStatuses[rIdx];
+                {previewRows.map(({row, idx: rIdx, matchInfo}) => {
                   return (
                     <tr key={rIdx} className="hover:bg-slate-50">
                       <td className="py-2 px-3 font-mono text-slate-400 tabular-nums">
