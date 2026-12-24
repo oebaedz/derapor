@@ -129,4 +129,8 @@ input[type="number"] {
   .rapor-sheet-page thead {
     display: table-header-group;
   }
+
+  .rapor-sheet-page tfoot {
+    display: table-footer-group;
+  }
 }
