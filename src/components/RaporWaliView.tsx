@@ -35,6 +35,11 @@ import {formatTanggalIndo, toDateInputValue} from '../lib/dateFormat';
 import {checkEydText, getEffectiveEydConfig} from '../lib/eydChecker';
 import {hasPermission} from '../lib/permissions';
 import {
+  computeLabelMapPerPage,
+  DEFAULT_LABEL_MAP_PRINT_CONFIG,
+  DEFAULT_LEGER_PRINT_CONFIG,
+  DEFAULT_TANDA_TERIMA_PRINT_CONFIG,
+  LABEL_MAP_PRESETS,
   normalizeRaporPrintConfig,
   type RaporPrintConfig,
 } from '../lib/raporPrintConfig';
@@ -1916,16 +1921,20 @@ export function RaporWaliView({
                   </button>
                   <div className="min-w-0">
                     <div className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
-                      {docMode === 'label_map'
-                        ? `Pratinjau Label Map Rapor — Kelas ${data.kelas} (${previewStudents.length} Siswa)`
-                        : docMode === 'tanda_terima'
-                          ? `Pratinjau Tanda Terima Rapor — Kelas ${data.kelas} (${previewStudents.length} Siswa)`
-                          : previewStudents.length === 1
-                            ? `Pratinjau Rapor A4 — ${previewStudents[0].nama}`
-                            : `Pratinjau Cetak Kelas ${data.kelas} (${previewStudents.length} Siswa)`}
+                      {docMode === 'leger'
+                        ? `Pratinjau Leger & Ranking — Kelas ${data.kelas} (${previewStudents.length} Siswa)`
+                        : docMode === 'label_map'
+                          ? `Pratinjau Label Map Rapor — Kelas ${data.kelas} (${previewStudents.length} Siswa)`
+                          : docMode === 'tanda_terima'
+                            ? `Pratinjau Tanda Terima Rapor — Kelas ${data.kelas} (${previewStudents.length} Siswa)`
+                            : previewStudents.length === 1
+                              ? `Pratinjau Rapor A4 — ${previewStudents[0].nama}`
+                              : `Pratinjau Cetak Kelas ${data.kelas} (${previewStudents.length} Siswa)`}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Gunakan ukuran kertas A4 Portrait saat mencetak atau menyimpan PDF.
+                      {docMode === 'leger'
+                        ? 'Gunakan ukuran kertas A4 Landscape saat mencetak atau menyimpan PDF.'
+                        : 'Gunakan ukuran kertas A4 Portrait saat mencetak atau menyimpan PDF.'}
                     </div>
                   </div>
                 </div>
@@ -1992,35 +2001,166 @@ export function RaporWaliView({
                       <span>Rapor A–G</span>
                     </label>
                   </div>
+                ) : docMode === 'leger' ? (
+                  (() => {
+                    const legerCfg = {
+                      ...DEFAULT_LEGER_PRINT_CONFIG,
+                      ...(effectivePrintConfig.leger ?? {}),
+                    };
+                    return (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <div className="inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg">
+                          <span className="text-[11px] font-semibold text-slate-500 px-1.5">Urut:</span>
+                          {(
+                            [
+                              {id: 'nis', label: 'NIS'},
+                              {id: 'rank', label: 'Ranking'},
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                handleChangePrintConfig({
+                                  ...effectivePrintConfig,
+                                  leger: {...legerCfg, sort_by: opt.id},
+                                })
+                              }
+                              className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                                legerCfg.sort_by === opt.id
+                                  ? 'bg-white text-teal-800 shadow-xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={legerCfg.show_nis}
+                            onChange={(e) =>
+                              handleChangePrintConfig({
+                                ...effectivePrintConfig,
+                                leger: {...legerCfg, show_nis: e.target.checked},
+                              })
+                            }
+                            className="w-3.5 h-3.5 accent-teal-700"
+                          />
+                          <span>NIS/NISN</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={legerCfg.show_absensi}
+                            onChange={(e) =>
+                              handleChangePrintConfig({
+                                ...effectivePrintConfig,
+                                leger: {...legerCfg, show_absensi: e.target.checked},
+                              })
+                            }
+                            className="w-3.5 h-3.5 accent-teal-700"
+                          />
+                          <span>S/I/A</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={legerCfg.show_summary_rows}
+                            onChange={(e) =>
+                              handleChangePrintConfig({
+                                ...effectivePrintConfig,
+                                leger: {...legerCfg, show_summary_rows: e.target.checked},
+                              })
+                            }
+                            className="w-3.5 h-3.5 accent-teal-700"
+                          />
+                          <span>Statistik</span>
+                        </label>
+                      </div>
+                    );
+                  })()
+                ) : docMode === 'label_map' ? (
+                  (() => {
+                    const labelCfg = {
+                      ...DEFAULT_LABEL_MAP_PRINT_CONFIG,
+                      ...(effectivePrintConfig.label_map ?? {}),
+                    };
+                    const perPage = computeLabelMapPerPage(labelCfg);
+                    return (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-semibold text-slate-500">Ukuran:</span>
+                        <div className="inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg">
+                          {LABEL_MAP_PRESETS.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() =>
+                                handleChangePrintConfig({
+                                  ...effectivePrintConfig,
+                                  label_map: {...labelCfg, ...p.patch},
+                                })
+                              }
+                              className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                                labelCfg.preset === p.id
+                                  ? 'bg-white text-teal-800 shadow-xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {p.id === 'standar_8' ? '8/A4' : p.id === 'kecil_12' ? '12/A4' : '6/A4'}
+                            </button>
+                          ))}
+                        </div>
+                        <span className="text-[11px] font-mono text-slate-600 tabular-nums">
+                          {labelCfg.width_mm}×{labelCfg.height_mm} mm ({perPage}/hal)
+                        </span>
+                      </div>
+                    );
+                  })()
                 ) : (
-                  <div className="text-xs font-medium text-slate-600">
-                    Mode Dokumen:{' '}
-                    <span className="font-bold text-slate-900">
-                      {docMode === 'label_map' ? 'Label Map Rapor (8 per A4)' : 'Daftar Tanda Terima Pengambilan Rapor'}
-                    </span>
-                  </div>
+                  (() => {
+                    const ttCfg = {
+                      ...DEFAULT_TANDA_TERIMA_PRINT_CONFIG,
+                      ...(effectivePrintConfig.tanda_terima ?? {}),
+                    };
+                    return (
+                      <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={ttCfg.show_nama_ortu}
+                          onChange={(e) =>
+                            handleChangePrintConfig({
+                              ...effectivePrintConfig,
+                              tanda_terima: {...ttCfg, show_nama_ortu: e.target.checked},
+                            })
+                          }
+                          className="w-4 h-4 accent-teal-700"
+                        />
+                        <span>Tampilkan Nama Ortu / Wali</span>
+                      </label>
+                    );
+                  })()
                 )}
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {docMode === 'rapor' && (
-                    <button
-                      type="button"
-                      onClick={() => setShowPrintSettings((prev) => !prev)}
-                      className={`inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                        showPrintSettings
-                          ? 'bg-teal-700 text-white border-teal-700'
-                          : printConfigDirty
-                            ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      <SlidersHorizontal className="w-3.5 h-3.5" />
-                      <span>Atur Tampilan</span>
-                      {printConfigDirty && !showPrintSettings && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-                      )}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowPrintSettings((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                      showPrintSettings
+                        ? 'bg-teal-700 text-white border-teal-700'
+                        : printConfigDirty
+                          ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Atur Tampilan</span>
+                    {printConfigDirty && !showPrintSettings && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                    )}
+                  </button>
 
                   <div className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg">
                     <ZoomIn className="w-3.5 h-3.5 text-slate-500 mx-1.5" />
@@ -2048,9 +2188,10 @@ export function RaporWaliView({
                 </div>
               </div>
 
-              {docMode === 'rapor' && showPrintSettings && (
+              {showPrintSettings && (
                 <RaporPrintSettingsPanel
                   config={effectivePrintConfig}
+                  docMode={docMode}
                   isAdmin={user.role === 'admin'}
                   saving={savingPrintConfig}
                   dirty={printConfigDirty}
@@ -2244,10 +2385,11 @@ export function RaporWaliView({
           {/* Print Configuration Card (murni pilihan dokumen & komponen, tanpa tombol ganda) */}
           <section className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+              <div className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
                 {(
                   [
                     {id: 'rapor', label: 'Rapor A4', icon: Printer},
+                    {id: 'leger', label: 'Leger & Ranking', icon: Award},
                     {id: 'label_map', label: 'Label Map', icon: Tags},
                     {id: 'tanda_terima', label: 'Tanda Terima', icon: ClipboardList},
                   ] as const

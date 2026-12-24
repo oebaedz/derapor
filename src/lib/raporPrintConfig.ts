@@ -6,6 +6,36 @@ export type RaporPrintFontKey =
   | 'times';
 
 export type RaporHeadingFontKey = 'same' | 'plus_jakarta';
+export type LegerSortMode = 'nis' | 'rank';
+export type LabelMapPresetKey = 'standar_8' | 'kecil_12' | 'besar_6' | 'custom';
+
+export interface LegerPrintConfig {
+  sort_by: LegerSortMode;
+  show_nis: boolean;
+  show_absensi: boolean;
+  show_summary_rows: boolean;
+  font_pt: number;
+}
+
+export interface LabelMapPrintConfig {
+  preset: LabelMapPresetKey;
+  cols: number;
+  width_mm: number;
+  height_mm: number;
+  gap_mm: number;
+  font_pt: number;
+  show_header: boolean;
+  show_nis_nisn: boolean;
+  show_kelas: boolean;
+  show_wali: boolean;
+  show_ta: boolean;
+  show_ortu: boolean;
+  show_no_urut: boolean;
+}
+
+export interface TandaTerimaPrintConfig {
+  show_nama_ortu: boolean;
+}
 
 export interface RaporPrintConfig {
   font_family: RaporPrintFontKey;
@@ -25,7 +55,64 @@ export interface RaporPrintConfig {
   nama_wali_uppercase: boolean;
   show_footer: boolean;
   table_header_bg: boolean;
+  leger?: LegerPrintConfig;
+  label_map?: LabelMapPrintConfig;
+  tanda_terima?: TandaTerimaPrintConfig;
 }
+
+export const DEFAULT_LEGER_PRINT_CONFIG: LegerPrintConfig = {
+  sort_by: 'nis',
+  show_nis: true,
+  show_absensi: true,
+  show_summary_rows: true,
+  font_pt: 8.5,
+};
+
+export const DEFAULT_LABEL_MAP_PRINT_CONFIG: LabelMapPrintConfig = {
+  preset: 'standar_8',
+  cols: 2,
+  width_mm: 90,
+  height_mm: 60,
+  gap_mm: 4,
+  font_pt: 9,
+  show_header: true,
+  show_nis_nisn: true,
+  show_kelas: true,
+  show_wali: true,
+  show_ta: true,
+  show_ortu: false,
+  show_no_urut: false,
+};
+
+export const LABEL_MAP_PRESETS: Array<{
+  id: Exclude<LabelMapPresetKey, 'custom'>;
+  label: string;
+  desc: string;
+  patch: Pick<LabelMapPrintConfig, 'preset' | 'cols' | 'width_mm' | 'height_mm' | 'gap_mm' | 'font_pt'>;
+}> = [
+  {
+    id: 'standar_8',
+    label: 'Standar (8/A4)',
+    desc: '90 × 60 mm, 2 kolom',
+    patch: {preset: 'standar_8', cols: 2, width_mm: 90, height_mm: 60, gap_mm: 4, font_pt: 9},
+  },
+  {
+    id: 'kecil_12',
+    label: 'Kecil (12/A4)',
+    desc: '90 × 41 mm, 2 kolom',
+    patch: {preset: 'kecil_12', cols: 2, width_mm: 90, height_mm: 41, gap_mm: 3, font_pt: 7.5},
+  },
+  {
+    id: 'besar_6',
+    label: 'Besar (6/A4)',
+    desc: '90 × 82 mm, 2 kolom',
+    patch: {preset: 'besar_6', cols: 2, width_mm: 90, height_mm: 82, gap_mm: 5, font_pt: 10},
+  },
+];
+
+export const DEFAULT_TANDA_TERIMA_PRINT_CONFIG: TandaTerimaPrintConfig = {
+  show_nama_ortu: false,
+};
 
 export const DEFAULT_RAPOR_PRINT_CONFIG: RaporPrintConfig = {
   font_family: 'dm_sans',
@@ -45,6 +132,9 @@ export const DEFAULT_RAPOR_PRINT_CONFIG: RaporPrintConfig = {
   nama_wali_uppercase: false,
   show_footer: true,
   table_header_bg: true,
+  leger: {...DEFAULT_LEGER_PRINT_CONFIG},
+  label_map: {...DEFAULT_LABEL_MAP_PRINT_CONFIG},
+  tanda_terima: {...DEFAULT_TANDA_TERIMA_PRINT_CONFIG},
 };
 
 export const RAPOR_PRINT_FONT_OPTIONS: Array<{
@@ -167,21 +257,117 @@ function clampNum(raw: unknown, min: number, max: number, fallback: number): num
   return Math.round(Math.min(max, Math.max(min, num)) * 100) / 100;
 }
 
+function asRecord(raw: unknown): Record<string, unknown> | null {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return null;
+}
+
+export function normalizeLegerPrintConfig(raw: unknown): LegerPrintConfig {
+  const obj = asRecord(raw);
+  if (!obj) return {...DEFAULT_LEGER_PRINT_CONFIG};
+  return {
+    sort_by: obj.sort_by === 'rank' ? 'rank' : 'nis',
+    show_nis:
+      typeof obj.show_nis === 'boolean' ? obj.show_nis : DEFAULT_LEGER_PRINT_CONFIG.show_nis,
+    show_absensi:
+      typeof obj.show_absensi === 'boolean'
+        ? obj.show_absensi
+        : DEFAULT_LEGER_PRINT_CONFIG.show_absensi,
+    show_summary_rows:
+      typeof obj.show_summary_rows === 'boolean'
+        ? obj.show_summary_rows
+        : DEFAULT_LEGER_PRINT_CONFIG.show_summary_rows,
+    font_pt: clampNum(obj.font_pt, 6.5, 10.5, DEFAULT_LEGER_PRINT_CONFIG.font_pt),
+  };
+}
+
+export function normalizeLabelMapPrintConfig(raw: unknown): LabelMapPrintConfig {
+  const obj = asRecord(raw);
+  if (!obj) return {...DEFAULT_LABEL_MAP_PRINT_CONFIG};
+  const presetRaw = String(obj.preset || '').trim();
+  const preset: LabelMapPresetKey =
+    presetRaw === 'standar_8' ||
+    presetRaw === 'kecil_12' ||
+    presetRaw === 'besar_6' ||
+    presetRaw === 'custom'
+      ? presetRaw
+      : DEFAULT_LABEL_MAP_PRINT_CONFIG.preset;
+  const cols = Math.round(clampNum(obj.cols, 1, 3, DEFAULT_LABEL_MAP_PRINT_CONFIG.cols));
+  return {
+    preset,
+    cols,
+    width_mm: clampNum(obj.width_mm, 50, 190, DEFAULT_LABEL_MAP_PRINT_CONFIG.width_mm),
+    height_mm: clampNum(obj.height_mm, 30, 130, DEFAULT_LABEL_MAP_PRINT_CONFIG.height_mm),
+    gap_mm: clampNum(obj.gap_mm, 1.5, 12, DEFAULT_LABEL_MAP_PRINT_CONFIG.gap_mm),
+    font_pt: clampNum(obj.font_pt, 6.5, 13, DEFAULT_LABEL_MAP_PRINT_CONFIG.font_pt),
+    show_header:
+      typeof obj.show_header === 'boolean'
+        ? obj.show_header
+        : DEFAULT_LABEL_MAP_PRINT_CONFIG.show_header,
+    show_nis_nisn:
+      typeof obj.show_nis_nisn === 'boolean'
+        ? obj.show_nis_nisn
+        : DEFAULT_LABEL_MAP_PRINT_CONFIG.show_nis_nisn,
+    show_kelas:
+      typeof obj.show_kelas === 'boolean'
+        ? obj.show_kelas
+        : DEFAULT_LABEL_MAP_PRINT_CONFIG.show_kelas,
+    show_wali:
+      typeof obj.show_wali === 'boolean'
+        ? obj.show_wali
+        : DEFAULT_LABEL_MAP_PRINT_CONFIG.show_wali,
+    show_ta:
+      typeof obj.show_ta === 'boolean' ? obj.show_ta : DEFAULT_LABEL_MAP_PRINT_CONFIG.show_ta,
+    show_ortu:
+      typeof obj.show_ortu === 'boolean'
+        ? obj.show_ortu
+        : DEFAULT_LABEL_MAP_PRINT_CONFIG.show_ortu,
+    show_no_urut:
+      typeof obj.show_no_urut === 'boolean'
+        ? obj.show_no_urut
+        : DEFAULT_LABEL_MAP_PRINT_CONFIG.show_no_urut,
+  };
+}
+
+export function normalizeTandaTerimaPrintConfig(raw: unknown): TandaTerimaPrintConfig {
+  const obj = asRecord(raw);
+  if (!obj) return {...DEFAULT_TANDA_TERIMA_PRINT_CONFIG};
+  return {
+    show_nama_ortu:
+      typeof obj.show_nama_ortu === 'boolean'
+        ? obj.show_nama_ortu
+        : DEFAULT_TANDA_TERIMA_PRINT_CONFIG.show_nama_ortu,
+  };
+}
+
+export function computeLabelMapPerPage(cfg: Pick<LabelMapPrintConfig, 'cols' | 'height_mm' | 'gap_mm'>): number {
+  // Printable A4 Portrait inner height (~277mm) minus header bar (~15mm) = ~262mm
+  const rows = Math.max(1, Math.floor((262 + cfg.gap_mm) / (cfg.height_mm + cfg.gap_mm)));
+  return Math.max(1, Math.max(1, Math.min(3, Math.round(cfg.cols))) * rows);
+}
+
 export function normalizeRaporPrintConfig(raw: unknown): RaporPrintConfig {
   let obj: Record<string, unknown> | null = null;
   if (typeof raw === 'string') {
     try {
       const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        obj = parsed as Record<string, unknown>;
-      }
+      obj = asRecord(parsed);
     } catch {
       obj = null;
     }
-  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    obj = raw as Record<string, unknown>;
+  } else {
+    obj = asRecord(raw);
   }
-  if (!obj) return {...DEFAULT_RAPOR_PRINT_CONFIG};
+  if (!obj) {
+    return {
+      ...DEFAULT_RAPOR_PRINT_CONFIG,
+      leger: {...DEFAULT_LEGER_PRINT_CONFIG},
+      label_map: {...DEFAULT_LABEL_MAP_PRINT_CONFIG},
+      tanda_terima: {...DEFAULT_TANDA_TERIMA_PRINT_CONFIG},
+    };
+  }
 
   const fontRaw = String(obj.font_family || '').trim() as RaporPrintFontKey;
   const headingRaw = String(obj.heading_font_family || '').trim();
@@ -246,6 +432,9 @@ export function normalizeRaporPrintConfig(raw: unknown): RaporPrintConfig {
       typeof obj.table_header_bg === 'boolean'
         ? obj.table_header_bg
         : DEFAULT_RAPOR_PRINT_CONFIG.table_header_bg,
+    leger: normalizeLegerPrintConfig(obj.leger),
+    label_map: normalizeLabelMapPrintConfig(obj.label_map),
+    tanda_terima: normalizeTandaTerimaPrintConfig(obj.tanda_terima),
   };
 }
 

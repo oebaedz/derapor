@@ -1,12 +1,17 @@
 import {Fragment, useMemo} from 'react';
 import {formatTanggalIndo} from '../lib/dateFormat';
 import {
+  computeLabelMapPerPage,
+  DEFAULT_LABEL_MAP_PRINT_CONFIG,
+  DEFAULT_LEGER_PRINT_CONFIG,
+  DEFAULT_TANDA_TERIMA_PRINT_CONFIG,
   getRaporFontCss,
   getRaporHeadingFontCss,
   normalizeRaporPrintConfig,
   type RaporPrintConfig,
 } from '../lib/raporPrintConfig';
 import type {
+  MapelItem,
   RaporCatatanItem,
   RaporCetakDataResponse,
   RaporCetakNilaiItem,
@@ -23,7 +28,7 @@ export interface RaporPrintSections {
   rapor: boolean;
 }
 
-export type RaporDocMode = 'rapor' | 'label_map' | 'tanda_terima';
+export type RaporDocMode = 'rapor' | 'leger' | 'label_map' | 'tanda_terima';
 
 interface DimensiMetaItem {
   kode: number;
@@ -89,6 +94,52 @@ function escapeCssString(value: string): string {
     .replace(/"/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function compareNisAsc(a: SiswaIdentitas, b: SiswaIdentitas): number {
+  const na = (a.nis || '').trim();
+  const nb = (b.nis || '').trim();
+  if (na && !nb) return -1;
+  if (!na && nb) return 1;
+  if (na && nb) {
+    const cmp = na.localeCompare(nb, 'id', {numeric: true, sensitivity: 'base'});
+    if (cmp !== 0) return cmp;
+  }
+  return (a.nama || '').localeCompare(b.nama || '', 'id', {sensitivity: 'base'});
+}
+
+function formatDecimalId(val: number | null, digits = 2): string {
+  if (val === null || !Number.isFinite(val)) return '-';
+  return val.toFixed(digits).replace('.', ',');
+}
+
+function shortMapelLabel(mapel: MapelItem): string {
+  const raw = (mapel.nama || '').trim();
+  const lower = raw.toLowerCase();
+  if (lower.includes('pendidikan agama')) return 'PAI';
+  if (lower.includes('pendidikan pancasila') || lower === 'ppkn' || lower === 'pkn') return 'PPKn';
+  if (lower.includes('bahasa indonesia')) return 'B. Ind';
+  if (lower.includes('bahasa inggris')) return 'B. Ing';
+  if (lower.includes('bahasa arab')) return 'B. Arab';
+  if (lower.includes('bahasa jawa')) return 'B. Jawa';
+  if (lower.includes('bahasa madura')) return 'B. Mdr';
+  if (lower.includes('ilmu pengetahuan alam') || lower === 'ipa') return 'IPA';
+  if (lower.includes('ilmu pengetahuan sosial') || lower === 'ips') return 'IPS';
+  if (lower.includes('matematika')) return 'MTK';
+  if (lower.includes('informatika')) return 'Inf';
+  if (lower.includes('pendidikan jasmani') || lower.includes('penjas') || lower === 'pjok') {
+    return 'PJOK';
+  }
+  if (lower.includes('seni budaya')) return 'Seni';
+  if (lower.includes('seni rupa')) return 'S. Rupa';
+  if (lower.includes('seni musik')) return 'S. Musik';
+  if (lower.includes('prakarya')) return 'Prak';
+  return raw;
+}
+
+function isP2atMapel(m: MapelItem, excludedId: string | null): boolean {
+  if (excludedId && m.id === excludedId) return true;
+  return (m.nama || '').trim().toUpperCase() === 'P2AT';
 }
 
 export function RaporPrintSheets({
@@ -195,6 +246,112 @@ export function RaporPrintSheets({
     }
     return map;
   }, [raporData.catatan]);
+
+  const legerComputed = useMemo(() => {
+    if (docMode !== 'leger') return null;
+    const legerCfg = printConfig.leger ?? DEFAULT_LEGER_PRINT_CONFIG;
+    const mapels = cetakData.mapel_list.filter(
+      (m) => !isP2atMapel(m, cetakData.excluded_konversi_mapel_id)
+    );
+
+    const rows = students.map((s) => {
+      let sum = 0;
+      let count = 0;
+      const values = mapels.map((m) => {
+        const entry = nilaiMap.get(`${s.id}|${m.id}`);
+        const val = typeof entry?.nilai_akhir === 'number' && Number.isFinite(entry.nilai_akhir)
+          ? entry.nilai_akhir
+          : null;
+        if (val !== null) {
+          sum += val;
+          count += 1;
+        }
+        return {
+          mapelId: m.id,
+          val,
+          belowKkm: val !== null && val < m.kkm,
+        };
+      });
+      const avg = count > 0 ? sum / count : null;
+      const cat = catatanMap.get(s.id);
+      return {
+        siswa: s,
+        values,
+        jumlah: count > 0 ? sum : null,
+        rataRata: avg,
+        rankKey: avg !== null ? Math.round(avg * 100) : null,
+        rank: null as number | null,
+        sakit: cat?.sakit ?? 0,
+        izin: cat?.izin ?? 0,
+        alpha: cat?.tanpa_keterangan ?? 0,
+      };
+    });
+
+    // Competition ranking (1, 2, 2, 4) by Rata-rata descending (2-decimal precision)
+    const rankedPool = rows
+      .filter((r) => r.rankKey !== null)
+      .sort((a, b) => (b.rankKey ?? 0) - (a.rankKey ?? 0));
+    rankedPool.forEach((row, idx) => {
+      if (idx === 0) {
+        row.rank = 1;
+      } else if (row.rankKey === rankedPool[idx - 1].rankKey) {
+        row.rank = rankedPool[idx - 1].rank;
+      } else {
+        row.rank = idx + 1;
+      }
+    });
+
+    const sortedRows = [...rows].sort((a, b) => {
+      if (legerCfg.sort_by === 'rank') {
+        const ra = a.rank ?? Number.MAX_SAFE_INTEGER;
+        const rb = b.rank ?? Number.MAX_SAFE_INTEGER;
+        if (ra !== rb) return ra - rb;
+      }
+      return compareNisAsc(a.siswa, b.siswa);
+    });
+
+    const stats = mapels.map((m, idx) => {
+      const vals = rows
+        .map((r) => r.values[idx]?.val)
+        .filter((v): v is number => v !== null && Number.isFinite(v));
+      if (vals.length === 0) return {avg: null, max: null, min: null};
+      const total = vals.reduce((acc, v) => acc + v, 0);
+      return {
+        avg: total / vals.length,
+        max: Math.max(...vals),
+        min: Math.min(...vals),
+      };
+    });
+
+    const jumlahVals = rows
+      .map((r) => r.jumlah)
+      .filter((v): v is number => v !== null && Number.isFinite(v));
+    const avgVals = rows
+      .map((r) => r.rataRata)
+      .filter((v): v is number => v !== null && Number.isFinite(v));
+
+    return {
+      mapels,
+      rows: sortedRows,
+      stats,
+      jumlahStat:
+        jumlahVals.length > 0
+          ? {
+              avg: jumlahVals.reduce((a, b) => a + b, 0) / jumlahVals.length,
+              max: Math.max(...jumlahVals),
+              min: Math.min(...jumlahVals),
+            }
+          : {avg: null, max: null, min: null},
+      avgStat:
+        avgVals.length > 0
+          ? {
+              avg: avgVals.reduce((a, b) => a + b, 0) / avgVals.length,
+              max: Math.max(...avgVals),
+              min: Math.min(...avgVals),
+            }
+          : {avg: null, max: null, min: null},
+    };
+  }, [docMode, printConfig.leger, cetakData.mapel_list, cetakData.excluded_konversi_mapel_id, students, nilaiMap, catatanMap]);
 
   const raporNamedPageCss = useMemo(() => {
     if (docMode !== 'rapor') return '';
@@ -316,73 +473,516 @@ export function RaporPrintSheets({
     return `${scopeCss}\n${studentPagesCss}`;
   }, [docMode, sections.rapor, students, semester, tahunAjaran, printConfig, bodyFontCss, headingFontCss]);
 
-  if (docMode === 'label_map') {
-    const pages = chunkArray(students, 8);
+  if (docMode === 'leger' && legerComputed) {
+    const legerCfg = printConfig.leger ?? DEFAULT_LEGER_PRINT_CONFIG;
+    const {mapels, rows, stats, jumlahStat, avgStat} = legerComputed;
+    const legerCss = `
+.rapor-leger-scope {
+  font-family: ${bodyFontCss};
+}
+.rapor-leger-scope .font-display {
+  font-family: ${headingFontCss};
+}
+.rapor-leger-scope .leger-table {
+  font-size: ${legerCfg.font_pt}pt;
+  line-height: 1.2;
+}
+.rapor-leger-scope .leger-table thead {
+  display: table-header-group;
+}
+.rapor-leger-scope .leger-table tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.rapor-leger-scope .leger-hdr-bg {
+  background-color: ${printConfig.table_header_bg ? '#f3f4f6' : 'transparent'};
+}
+.rapor-leger-scope .leger-sum-bg {
+  background-color: ${printConfig.table_header_bg ? '#f9fafb' : 'transparent'};
+}
+@page rapor-leger {
+  size: A4 landscape;
+  margin: 8mm 9mm 9mm 9mm;
+}
+.rapor-leger-page {
+  page: rapor-leger;
+}
+@media print {
+  .rapor-leger-page {
+    width: 100% !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+  }
+}`;
+    const totalCols =
+      2 +
+      (legerCfg.show_nis ? 1 : 0) +
+      mapels.length +
+      3 +
+      (legerCfg.show_absensi ? 3 : 0);
+
     return (
-      <div className="space-y-6 print:space-y-0">
+      <div className="rapor-leger-scope space-y-6 print:space-y-0">
+        <style>{legerCss}</style>
+        <section className="rapor-sheet-page rapor-leger-page bg-white border border-slate-300 shadow-xs mx-auto w-[297mm] shrink-0 min-h-[210mm] px-[9mm] py-[8mm] text-black flex flex-col">
+          {/* Header Kop Ringkas */}
+          <div className="flex items-center gap-3 border-b-2 border-black pb-2 mb-2.5">
+            {pengaturan.logo_url && (
+              <img
+                src={pengaturan.logo_url}
+                alt={pengaturan.nama_sekolah}
+                className="w-11 h-11 object-contain shrink-0"
+              />
+            )}
+            <div className="flex-1 text-center leading-tight">
+              <div className="font-display text-[12pt] font-bold uppercase tracking-wide">
+                Leger Nilai dan Peringkat Kelas
+              </div>
+              <div className="font-display text-[9.5pt] font-bold uppercase mt-0.5">
+                {pengaturan.nama_sekolah}
+              </div>
+              <div className="text-[8.5pt] mt-0.5 tabular-nums">
+                Kelas {kelas} · Semester {semester} · Tahun Ajaran {tahunAjaran} · Urut:{' '}
+                {legerCfg.sort_by === 'rank' ? 'Peringkat' : 'NIS'} · Peringkat berdasarkan Rata-rata (tanpa P2AT)
+              </div>
+            </div>
+            {pengaturan.logo_url && <div aria-hidden="true" className="w-11 shrink-0" />}
+          </div>
+
+          <table className="leger-table w-full border-collapse border border-black text-black">
+            <thead>
+              <tr className="leger-hdr-bg font-bold text-center">
+                <th
+                  rowSpan={2}
+                  className="border border-black px-1 py-1 w-[7mm] text-center align-middle"
+                >
+                  No
+                </th>
+                {legerCfg.show_nis && (
+                  <th
+                    rowSpan={2}
+                    className="border border-black px-1 py-1 w-[19mm] text-center align-middle"
+                  >
+                    NIS / NISN
+                  </th>
+                )}
+                <th
+                  rowSpan={2}
+                  className="border border-black px-1.5 py-1 text-left align-middle min-w-[44mm]"
+                >
+                  Nama Murid
+                </th>
+                {mapels.length > 0 && (
+                  <th
+                    colSpan={mapels.length}
+                    className="border border-black px-1 py-0.5 text-center"
+                  >
+                    Mata Pelajaran (Nilai Akhir)
+                  </th>
+                )}
+                <th
+                  rowSpan={2}
+                  className="border border-black px-1 py-1 w-[12mm] text-center align-middle"
+                >
+                  Jumlah
+                </th>
+                <th
+                  rowSpan={2}
+                  className="border border-black px-1 py-1 w-[12mm] text-center align-middle"
+                >
+                  Rata²
+                </th>
+                <th
+                  rowSpan={2}
+                  className="border border-black px-1 py-1 w-[9mm] text-center align-middle"
+                >
+                  Rank
+                </th>
+                {legerCfg.show_absensi && (
+                  <th
+                    colSpan={3}
+                    className="border border-black px-1 py-0.5 text-center w-[20mm]"
+                  >
+                    Absen
+                  </th>
+                )}
+              </tr>
+              <tr className="leger-hdr-bg font-semibold text-center">
+                {mapels.map((m) => (
+                  <th
+                    key={m.id}
+                    className="border border-black px-0.5 py-1 text-center align-middle leading-tight"
+                    title={`${m.nama} (KKM ${m.kkm})`}
+                  >
+                    <div className="text-[0.9em]">{shortMapelLabel(m)}</div>
+                    <div className="text-[0.72em] font-normal opacity-75 tabular-nums">
+                      ({m.kkm})
+                    </div>
+                  </th>
+                ))}
+                {legerCfg.show_absensi && (
+                  <>
+                    <th className="border border-black px-0.5 py-0.5 w-[6.5mm] text-center">S</th>
+                    <th className="border border-black px-0.5 py-0.5 w-[6.5mm] text-center">I</th>
+                    <th className="border border-black px-0.5 py-0.5 w-[6.5mm] text-center">A</th>
+                  </>
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={totalCols} className="border border-black py-4 text-center">
+                    Belum ada data siswa.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((r, idx) => {
+                  const nisNisn =
+                    [(r.siswa.nis || '').trim(), (r.siswa.nisn || '').trim()]
+                      .filter(Boolean)
+                      .join(' / ') || '-';
+                  return (
+                    <tr key={r.siswa.id}>
+                      <td className="border border-black px-1 py-[0.85mm] text-center tabular-nums">
+                        {idx + 1}
+                      </td>
+                      {legerCfg.show_nis && (
+                        <td className="border border-black px-1 py-[0.85mm] text-center tabular-nums text-[0.85em] whitespace-nowrap">
+                          {nisNisn}
+                        </td>
+                      )}
+                      <td className="border border-black px-1.5 py-[0.85mm] font-medium whitespace-nowrap">
+                        {r.siswa.nama}
+                      </td>
+                      {r.values.map((v) => (
+                        <td
+                          key={v.mapelId}
+                          className={`border border-black px-0.5 py-[0.85mm] text-center tabular-nums ${
+                            v.belowKkm ? 'font-bold underline decoration-black/80' : ''
+                          }`}
+                        >
+                          {v.val !== null ? formatDecimalId(v.val, Number.isInteger(v.val) ? 0 : 1) : '-'}
+                        </td>
+                      ))}
+                      <td className="border border-black px-1 py-[0.85mm] text-center font-semibold tabular-nums">
+                        {r.jumlah !== null
+                          ? formatDecimalId(r.jumlah, Number.isInteger(r.jumlah) ? 0 : 1)
+                          : '-'}
+                      </td>
+                      <td className="border border-black px-1 py-[0.85mm] text-center font-semibold tabular-nums">
+                        {formatDecimalId(r.rataRata, 2)}
+                      </td>
+                      <td className="border border-black px-1 py-[0.85mm] text-center font-bold tabular-nums">
+                        {r.rank ?? '-'}
+                      </td>
+                      {legerCfg.show_absensi && (
+                        <>
+                          <td className="border border-black px-0.5 py-[0.85mm] text-center tabular-nums">
+                            {r.sakit > 0 ? r.sakit : '-'}
+                          </td>
+                          <td className="border border-black px-0.5 py-[0.85mm] text-center tabular-nums">
+                            {r.izin > 0 ? r.izin : '-'}
+                          </td>
+                          <td className="border border-black px-0.5 py-[0.85mm] text-center tabular-nums">
+                            {r.alpha > 0 ? r.alpha : '-'}
+                          </td>
+                        </>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
+
+              {legerCfg.show_summary_rows && rows.length > 0 && (
+                <>
+                  <tr className="leger-sum-bg font-bold">
+                    <td
+                      colSpan={2 + (legerCfg.show_nis ? 1 : 0)}
+                      className="border border-black px-1.5 py-[0.9mm] text-right"
+                    >
+                      Rata-rata Kelas
+                    </td>
+                    {stats.map((st, idx) => (
+                      <td
+                        key={`avg-${mapels[idx].id}`}
+                        className="border border-black px-0.5 py-[0.9mm] text-center tabular-nums"
+                      >
+                        {formatDecimalId(st.avg, 1)}
+                      </td>
+                    ))}
+                    <td className="border border-black px-1 py-[0.9mm] text-center tabular-nums">
+                      {formatDecimalId(jumlahStat.avg, 1)}
+                    </td>
+                    <td className="border border-black px-1 py-[0.9mm] text-center tabular-nums">
+                      {formatDecimalId(avgStat.avg, 2)}
+                    </td>
+                    <td
+                      colSpan={1 + (legerCfg.show_absensi ? 3 : 0)}
+                      className="border border-black px-1 py-[0.9mm]"
+                    />
+                  </tr>
+                  <tr className="leger-sum-bg font-semibold">
+                    <td
+                      colSpan={2 + (legerCfg.show_nis ? 1 : 0)}
+                      className="border border-black px-1.5 py-[0.85mm] text-right"
+                    >
+                      Nilai Tertinggi
+                    </td>
+                    {stats.map((st, idx) => (
+                      <td
+                        key={`max-${mapels[idx].id}`}
+                        className="border border-black px-0.5 py-[0.85mm] text-center tabular-nums"
+                      >
+                        {st.max !== null ? formatDecimalId(st.max, Number.isInteger(st.max) ? 0 : 1) : '-'}
+                      </td>
+                    ))}
+                    <td className="border border-black px-1 py-[0.85mm] text-center tabular-nums">
+                      {jumlahStat.max !== null
+                        ? formatDecimalId(jumlahStat.max, Number.isInteger(jumlahStat.max) ? 0 : 1)
+                        : '-'}
+                    </td>
+                    <td className="border border-black px-1 py-[0.85mm] text-center tabular-nums">
+                      {formatDecimalId(avgStat.max, 2)}
+                    </td>
+                    <td
+                      colSpan={1 + (legerCfg.show_absensi ? 3 : 0)}
+                      className="border border-black px-1 py-[0.85mm]"
+                    />
+                  </tr>
+                  <tr className="leger-sum-bg font-semibold">
+                    <td
+                      colSpan={2 + (legerCfg.show_nis ? 1 : 0)}
+                      className="border border-black px-1.5 py-[0.85mm] text-right"
+                    >
+                      Nilai Terendah
+                    </td>
+                    {stats.map((st, idx) => (
+                      <td
+                        key={`min-${mapels[idx].id}`}
+                        className="border border-black px-0.5 py-[0.85mm] text-center tabular-nums"
+                      >
+                        {st.min !== null ? formatDecimalId(st.min, Number.isInteger(st.min) ? 0 : 1) : '-'}
+                      </td>
+                    ))}
+                    <td className="border border-black px-1 py-[0.85mm] text-center tabular-nums">
+                      {jumlahStat.min !== null
+                        ? formatDecimalId(jumlahStat.min, Number.isInteger(jumlahStat.min) ? 0 : 1)
+                        : '-'}
+                    </td>
+                    <td className="border border-black px-1 py-[0.85mm] text-center tabular-nums">
+                      {formatDecimalId(avgStat.min, 2)}
+                    </td>
+                    <td
+                      colSpan={1 + (legerCfg.show_absensi ? 3 : 0)}
+                      className="border border-black px-1 py-[0.85mm]"
+                    />
+                  </tr>
+                </>
+              )}
+            </tbody>
+          </table>
+
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[7.5pt] text-black/80">
+            <div>
+              Catatan: Nilai{' '}
+              <span className="font-bold underline decoration-black/80">tebal bergaris bawah</span>{' '}
+              menunjukkan nilai di bawah KKM. Angka dalam kurung pada kolom mapel adalah KKM.
+            </div>
+            <div>Jumlah murid: {rows.length}</div>
+          </div>
+
+          <div className="rapor-avoid-break pt-4 mt-auto grid grid-cols-2 gap-16 text-[8.5pt] text-black">
+            <div className="text-center">
+              <div>Mengetahui,</div>
+              <div>Kepala Sekolah,</div>
+              <div className="h-[14mm]" />
+              <div className="font-bold underline">{namaKepsek}</div>
+              {hasValidNip(nipKepsek) && (
+                <div className="text-[8pt] tabular-nums">NIP. {nipKepsek}</div>
+              )}
+            </div>
+            <div className="text-center">
+              <div>
+                {kotaTtd}, {tanggalRapor}
+              </div>
+              <div>Wali Kelas {kelas},</div>
+              <div className="h-[14mm]" />
+              <div className={`font-bold underline ${printConfig.nama_wali_uppercase ? 'uppercase' : ''}`}>
+                {namaWali}
+              </div>
+              {hasValidNip(nipWali) && (
+                <div className="text-[8pt] tabular-nums">NIP. {nipWali}</div>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (docMode === 'label_map') {
+    const labelCfg = printConfig.label_map ?? DEFAULT_LABEL_MAP_PRINT_CONFIG;
+    const perPage = computeLabelMapPerPage(labelCfg);
+    const pages = chunkArray(students, perPage);
+    let globalNo = 0;
+    const basePt = labelCfg.font_pt;
+    const showFooterMeta =
+      labelCfg.show_nis_nisn ||
+      labelCfg.show_kelas ||
+      labelCfg.show_wali ||
+      labelCfg.show_ta ||
+      labelCfg.show_ortu;
+
+    const labelPageCss = `
+.rapor-label-scope {
+  font-family: ${bodyFontCss};
+}
+.rapor-label-scope .font-display {
+  font-family: ${headingFontCss};
+}
+@page rapor-label-portrait {
+  size: A4 portrait;
+  margin: 10mm 12mm;
+}
+.rapor-label-page {
+  page: rapor-label-portrait;
+}`;
+
+    return (
+      <div className="rapor-label-scope space-y-6 print:space-y-0">
+        <style>{labelPageCss}</style>
         {pages.map((pageStudents, pageIdx) => (
           <section
             key={`label-page-${pageIdx}`}
-            className="rapor-sheet-page rapor-sheet-fixed bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[297mm] px-[12mm] py-[10mm] text-black flex flex-col"
+            className="rapor-sheet-page rapor-sheet-fixed rapor-label-page bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[297mm] px-[12mm] py-[10mm] text-black flex flex-col"
           >
-            <div className="flex items-center justify-between border-b border-black pb-2 mb-4 text-[10px] text-black">
+            <div className="flex items-center justify-between border-b border-black pb-1.5 mb-3 text-[8.5pt] text-black">
               <div className="font-bold uppercase">
                 Label Map Rapor — {pengaturan.nama_sekolah}
               </div>
               <div className="tabular-nums font-medium">
-                Kelas {kelas} · {semester} {tahunAjaran} · Hal {pageIdx + 1}/{pages.length}
+                Kelas {kelas} · {semester} {tahunAjaran} · {labelCfg.width_mm}×{labelCfg.height_mm} mm · Hal {pageIdx + 1}/{pages.length}
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div
+              className="grid justify-center"
+              style={{
+                gridTemplateColumns: `repeat(${labelCfg.cols}, ${labelCfg.width_mm}mm)`,
+                gap: `${labelCfg.gap_mm}mm`,
+              }}
+            >
               {pageStudents.map((s) => {
+                const noUrut = ++globalNo;
                 const nisNisnLabel =
                   [(s.nis || '').trim(), (s.nisn || '').trim()].filter(Boolean).join(' / ') || '-';
+                const namaOrtuLabel = getNamaOrangTuaWali(s) || '-';
                 return (
                   <div
                     key={s.id}
-                    className="rapor-avoid-break border-[1.5px] border-dashed border-black rounded-md p-4 flex flex-col justify-between min-h-[60mm] text-black"
+                    className="rapor-avoid-break relative border-[1.5px] border-dashed border-black rounded-md flex flex-col justify-between overflow-hidden text-black"
+                    style={{
+                      width: `${labelCfg.width_mm}mm`,
+                      height: `${labelCfg.height_mm}mm`,
+                      padding: `${Math.max(2, Math.round(labelCfg.height_mm * 0.06))}mm ${Math.max(2.5, Math.round(labelCfg.width_mm * 0.04))}mm`,
+                      fontSize: `${basePt}pt`,
+                      lineHeight: 1.25,
+                    }}
                   >
-                    <div className="flex items-center gap-2.5 border-b border-black pb-2">
-                      {pengaturan.logo_url && (
-                        <img
-                          src={pengaturan.logo_url}
-                          alt={pengaturan.nama_sekolah}
-                          className="w-8 h-8 object-contain shrink-0"
-                        />
-                      )}
-                      <div className="min-w-0 leading-tight">
-                        <div className="text-[9px] font-bold uppercase tracking-wider">
-                          Dokumen Rapor Peserta Didik
-                        </div>
-                        <div className="text-[10.5px] font-bold uppercase truncate">
-                          {pengaturan.nama_sekolah}
-                        </div>
-                      </div>
-                    </div>
+                    {labelCfg.show_no_urut && (
+                      <span
+                        className="absolute top-1 right-1.5 font-bold tabular-nums opacity-75"
+                        style={{fontSize: `${Math.max(6.5, basePt - 1.5)}pt`}}
+                      >
+                        #{String(noUrut).padStart(2, '0')}
+                      </span>
+                    )}
 
-                    <div className="my-3 space-y-1 text-center">
-                      <div className="text-[9px] font-medium uppercase tracking-wider">
-                        Nama Peserta Didik
+                    {labelCfg.show_header && (
+                      <div className="flex items-center gap-2 border-b border-black pb-1.5 shrink-0">
+                        {pengaturan.logo_url && (
+                          <img
+                            src={pengaturan.logo_url}
+                            alt={pengaturan.nama_sekolah}
+                            className="object-contain shrink-0"
+                            style={{
+                              width: `${Math.max(5.5, Math.min(9, labelCfg.height_mm * 0.14))}mm`,
+                              height: `${Math.max(5.5, Math.min(9, labelCfg.height_mm * 0.14))}mm`,
+                            }}
+                          />
+                        )}
+                        <div className="min-w-0 leading-tight pr-4">
+                          <div
+                            className="font-bold uppercase tracking-wider"
+                            style={{fontSize: `${Math.max(6, basePt * 0.78)}pt`}}
+                          >
+                            Dokumen Rapor Murid
+                          </div>
+                          <div
+                            className="font-bold uppercase truncate"
+                            style={{fontSize: `${Math.max(6.5, basePt * 0.9)}pt`}}
+                          >
+                            {pengaturan.nama_sekolah}
+                          </div>
+                        </div>
                       </div>
-                      <div className="font-display text-[13.5px] font-bold uppercase leading-snug">
+                    )}
+
+                    <div className="flex-1 flex flex-col justify-center items-center text-center py-1 min-h-0">
+                      <div
+                        className="font-medium uppercase tracking-wider opacity-80"
+                        style={{fontSize: `${Math.max(6, basePt * 0.75)}pt`}}
+                      >
+                        Nama Murid
+                      </div>
+                      <div
+                        className="font-display font-bold uppercase leading-snug mt-0.5 line-clamp-2"
+                        style={{fontSize: `${Math.max(8, basePt * 1.28)}pt`}}
+                      >
                         {s.nama}
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-x-2 gap-y-1 pt-2 border-t border-black text-[10px]">
-                      <div className="tabular-nums">
-                        <span>NIS/NISN: </span>
-                        <span className="font-semibold">{nisNisnLabel}</span>
+                    {showFooterMeta && (
+                      <div
+                        className="grid grid-cols-2 gap-x-2 gap-y-0.5 pt-1 border-t border-black shrink-0"
+                        style={{fontSize: `${Math.max(6.5, basePt * 0.85)}pt`}}
+                      >
+                        {labelCfg.show_nis_nisn && (
+                          <div className={`tabular-nums truncate ${labelCfg.show_kelas ? '' : 'col-span-2'}`}>
+                            <span>NIS/NISN: </span>
+                            <span className="font-semibold">{nisNisnLabel}</span>
+                          </div>
+                        )}
+                        {labelCfg.show_kelas && (
+                          <div className={`truncate ${labelCfg.show_nis_nisn ? 'text-right' : 'col-span-2'}`}>
+                            <span>Kelas: </span>
+                            <span className="font-bold">{s.kelas}</span>
+                          </div>
+                        )}
+                        {labelCfg.show_ortu && (
+                          <div className="col-span-2 truncate">
+                            <span>Ortu/Wali: </span>
+                            <span className={`font-medium ${printConfig.nama_ortu_uppercase ? 'uppercase' : ''}`}>
+                              {namaOrtuLabel}
+                            </span>
+                          </div>
+                        )}
+                        {(labelCfg.show_wali || labelCfg.show_ta) && (
+                          <div className="col-span-2 truncate">
+                            {[
+                              labelCfg.show_wali
+                                ? `Wali: ${printConfig.nama_wali_uppercase ? namaWali.toUpperCase() : namaWali}`
+                                : '',
+                              labelCfg.show_ta ? `${semester} ${tahunAjaran}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-right">
-                        <span>Kelas: </span>
-                        <span className="font-bold">{s.kelas}</span>
-                      </div>
-                      <div className="col-span-2 truncate">
-                        Wali Kelas: {namaWali} · TA {tahunAjaran}
-                      </div>
-                    </div>
+                    )}
                   </div>
                 );
               })}
@@ -394,16 +994,32 @@ export function RaporPrintSheets({
   }
 
   if (docMode === 'tanda_terima') {
+    const ttCfg = printConfig.tanda_terima ?? DEFAULT_TANDA_TERIMA_PRINT_CONFIG;
     const pages = chunkArray(students, 20);
     let globalCounter = 0;
+    const ttCss = `
+.rapor-tt-scope {
+  font-family: ${bodyFontCss};
+}
+.rapor-tt-scope .font-display {
+  font-family: ${headingFontCss};
+}
+@page rapor-tt-portrait {
+  size: A4 portrait;
+  margin: 10mm 12mm;
+}
+.rapor-tt-page {
+  page: rapor-tt-portrait;
+}`;
     return (
-      <div className="space-y-6 print:space-y-0">
+      <div className="rapor-tt-scope space-y-6 print:space-y-0">
+        <style>{ttCss}</style>
         {pages.map((pageStudents, pageIdx) => {
           const isLastPage = pageIdx === pages.length - 1;
           return (
             <section
               key={`tt-page-${pageIdx}`}
-              className="rapor-sheet-page rapor-sheet-fixed bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[297mm] px-[12mm] py-[10mm] text-black text-[11px] flex flex-col justify-between"
+              className="rapor-sheet-page rapor-sheet-fixed rapor-tt-page bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[297mm] px-[12mm] py-[10mm] text-black text-[11px] flex flex-col justify-between"
             >
               <div>
                 <div className="flex items-center gap-3 border-b-2 border-black pb-2.5 mb-4">
@@ -435,7 +1051,7 @@ export function RaporPrintSheets({
                     <tr className="bg-neutral-100 font-bold text-center">
                       <th className="border border-black py-2 px-1.5 w-9 text-center">No</th>
                       <th className="border border-black py-2 px-2 text-center">
-                        Nama Peserta Didik
+                        Nama Murid
                       </th>
                       <th className="border border-black py-2 px-2 w-28 text-center">
                         NIS / NISN
@@ -458,6 +1074,7 @@ export function RaporPrintSheets({
                       const nisNisnLabel =
                         [(s.nis || '').trim(), (s.nisn || '').trim()].filter(Boolean).join(' / ') ||
                         '-';
+                      const namaOrtu = ttCfg.show_nama_ortu ? getNamaOrangTuaWali(s) : '';
                       return (
                         <tr key={s.id} className="rapor-avoid-break h-[10.5mm]">
                           <td className="border border-black px-1.5 text-center tabular-nums">
@@ -468,7 +1085,15 @@ export function RaporPrintSheets({
                             {nisNisnLabel}
                           </td>
                           <td className="border border-black px-2" />
-                          <td className="border border-black px-2" />
+                          <td
+                            className={`border border-black px-2 text-[10px] ${
+                              ttCfg.show_nama_ortu && printConfig.nama_ortu_uppercase
+                                ? 'uppercase'
+                                : ''
+                            }`}
+                          >
+                            {namaOrtu}
+                          </td>
                           <td
                             className={`border border-black px-2 text-[10px] align-top pt-1.5 tabular-nums ${
                               isOdd ? 'text-left' : 'text-center'
@@ -500,7 +1125,13 @@ export function RaporPrintSheets({
                     </div>
                     <div>Wali Kelas {kelas},</div>
                     <div className="h-[18mm]" />
-                    <div className="font-bold underline">{namaWali}</div>
+                    <div
+                      className={`font-bold underline ${
+                        printConfig.nama_wali_uppercase ? 'uppercase' : ''
+                      }`}
+                    >
+                      {namaWali}
+                    </div>
                     {hasValidNip(nipWali) && (
                       <div className="text-[10.5px] tabular-nums">NIP. {nipWali}</div>
                     )}
