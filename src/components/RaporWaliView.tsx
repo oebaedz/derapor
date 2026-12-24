@@ -1798,7 +1798,8 @@ export function RaporWaliView({
           </div>
         )}
 
-        {/* Workflow Status & Pengesahan Rapor Kelas */}
+        {/* Workflow Status & Pengesahan Rapor Kelas (disembunyikan saat pratinjau A4 agar fokus) */}
+        {!(pageMode === 'cetak' && previewStudents && cetakData) && (
         <div
           className={`p-3 sm:p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
             kelasStatus === 'sudah_dicetak'
@@ -1879,6 +1880,7 @@ export function RaporWaliView({
             )}
           </div>
         </div>
+        )}
 
         {!canIsiRapor && (
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
@@ -1929,25 +1931,25 @@ export function RaporWaliView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {kelasStatus !== 'sudah_dicetak' && (
+                  {kelasStatus === 'siap_cetak' && (
                     <button
                       type="button"
                       disabled={updatingStatus}
                       onClick={() => void handleChangeKelasStatus('sudah_dicetak')}
-                      className="min-h-[42px] px-3.5 rounded-xl border border-emerald-700 text-emerald-800 hover:bg-emerald-50 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      className="min-h-[38px] px-3 rounded-xl border border-emerald-700 text-emerald-800 hover:bg-emerald-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
                     >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Tandai Sudah Dicetak</span>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Tandai Dicetak</span>
                     </button>
                   )}
                   <button
                     type="button"
                     disabled={!hasAnySectionChecked}
                     onClick={() => window.print()}
-                    className="w-full sm:w-auto min-h-[42px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="w-full sm:w-auto min-h-[38px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Printer className="w-4 h-4" />
-                    <span>Cetak / Simpan PDF</span>
+                    <span>Cetak / PDF</span>
                   </button>
                 </div>
               </div>
@@ -1955,7 +1957,7 @@ export function RaporWaliView({
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs text-slate-700">
                 {docMode === 'rapor' ? (
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                    <span className="font-semibold text-slate-500">Bagian Dicetak:</span>
+                    <span className="font-semibold text-slate-500">Bagian:</span>
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="checkbox"
@@ -1965,7 +1967,7 @@ export function RaporWaliView({
                         }
                         className="w-4 h-4 accent-teal-700"
                       />
-                      <span>Cover Rapor</span>
+                      <span>Cover</span>
                     </label>
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
                       <input
@@ -1976,7 +1978,7 @@ export function RaporWaliView({
                         }
                         className="w-4 h-4 accent-teal-700"
                       />
-                      <span>Identitas Siswa (Hal. 1)</span>
+                      <span>Identitas</span>
                     </label>
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
                       <input
@@ -1987,7 +1989,7 @@ export function RaporWaliView({
                         }
                         className="w-4 h-4 accent-teal-700"
                       />
-                      <span>Rapor Nilai &amp; Capaian (A–G)</span>
+                      <span>Rapor A–G</span>
                     </label>
                   </div>
                 ) : (
@@ -2239,59 +2241,15 @@ export function RaporWaliView({
             </section>
           )}
 
-          {/* Print Configuration & Batch Action Card */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3.5">
+          {/* Print Configuration Card (murni pilihan dokumen & komponen, tanpa tombol ganda) */}
+          <section className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900">
-                  Cetak Dokumen Rapor A4 / PDF — Kelas {data.kelas}
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Pilih jenis dokumen, tentukan komponen cetakan, dan centang siswa yang ingin dicetak.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleSwitchPageMode('isian')}
-                  className="w-full sm:w-auto min-h-[40px] px-3.5 py-1.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>Kembali ke Isian</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={loadingCetak || !hasAnySectionChecked || selectedPrintIds.length === 0}
-                  onClick={() => void handleOpenPrintPreview(selectedPrintIds)}
-                  className="w-full sm:w-auto min-h-[40px] px-4 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>
-                    {loadingCetak
-                      ? 'Memuat Data Cetak...'
-                      : `Pratinjau & Cetak (${selectedPrintIds.length} Siswa)`}
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {(!hasAnySectionChecked || selectedPrintIds.length === 0) && (
-              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5">
-                {!hasAnySectionChecked
-                  ? 'Centang minimal satu komponen rapor di bawah untuk mengaktifkan tombol cetak.'
-                  : 'Centang minimal satu siswa pada daftar kesiapan cetak di bawah untuk membuka pratinjau.'}
-              </p>
-            )}
-
-            {/* Jenis Dokumen + Komponen Cetakan */}
-            <div className="pt-3 border-t border-slate-100 flex flex-col gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-slate-500 mr-1">Jenis Dokumen:</span>
+              <div className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
                 {(
                   [
-                    {id: 'rapor', label: 'Rapor Siswa A4', icon: Printer},
-                    {id: 'label_map', label: 'Label Map Rapor', icon: Tags},
-                    {id: 'tanda_terima', label: 'Tanda Terima Pengambilan', icon: ClipboardList},
+                    {id: 'rapor', label: 'Rapor A4', icon: Printer},
+                    {id: 'label_map', label: 'Label Map', icon: Tags},
+                    {id: 'tanda_terima', label: 'Tanda Terima', icon: ClipboardList},
                   ] as const
                 ).map((mode) => {
                   const Icon = mode.icon;
@@ -2301,13 +2259,13 @@ export function RaporWaliView({
                       key={mode.id}
                       type="button"
                       onClick={() => setDocMode(mode.id)}
-                      className={`min-h-[34px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                         active
-                          ? 'bg-teal-50 border-teal-700 text-teal-900'
-                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          ? 'bg-white text-teal-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5" />
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
                       <span>{mode.label}</span>
                     </button>
                   );
@@ -2315,9 +2273,9 @@ export function RaporWaliView({
               </div>
 
               {docMode === 'rapor' && (
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm text-slate-700">
-                  <span className="text-xs font-semibold text-slate-500">Komponen Rapor:</span>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-700">
+                  <span className="font-semibold text-slate-500">Komponen:</span>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={printSections.cover}
@@ -2326,9 +2284,9 @@ export function RaporWaliView({
                       }
                       className="w-4 h-4 accent-teal-700"
                     />
-                    <span>Cover Rapor</span>
+                    <span>Cover</span>
                   </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={printSections.identitas}
@@ -2337,9 +2295,9 @@ export function RaporWaliView({
                       }
                       className="w-4 h-4 accent-teal-700"
                     />
-                    <span>Identitas Peserta Didik (Hal. 1)</span>
+                    <span>Identitas (Hal. 1)</span>
                   </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={printSections.rapor}
@@ -2348,7 +2306,7 @@ export function RaporWaliView({
                       }
                       className="w-4 h-4 accent-teal-700"
                     />
-                    <span>Rapor Nilai &amp; Capaian (A–G)</span>
+                    <span>Nilai &amp; Capaian</span>
                   </label>
                 </div>
               )}
@@ -2363,44 +2321,64 @@ export function RaporWaliView({
                     Daftar Siswa &amp; Kesiapan Cetak
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    Siap penuh {readyToPrintCount}/{students.length} · Klik status Profil, Program, atau Catatan untuk langsung melengkapi.
+                    Siap penuh {readyToPrintCount}/{students.length} · Klik status Profil, Program, atau Catatan untuk melengkapi.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPrintIds(students.map((s) => s.id))}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-                  >
-                    Pilih Semua ({students.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedPrintIds(students.filter((s) => isStudentPrintReady(s)).map((s) => s.id))
-                    }
-                    className="min-h-[34px] px-2.5 rounded-lg border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 cursor-pointer"
-                  >
-                    Pilih Siap ({readyToPrintCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPrintIds([])}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 cursor-pointer"
-                  >
-                    Kosongkan
-                  </button>
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPrintIds(students.map((s) => s.id))}
+                      className="font-medium text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+                    >
+                      Pilih Semua
+                    </button>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedPrintIds(students.filter((s) => isStudentPrintReady(s)).map((s) => s.id))
+                      }
+                      className="font-semibold text-teal-700 hover:text-teal-900 hover:underline cursor-pointer"
+                    >
+                      Siap ({readyToPrintCount})
+                    </button>
+                    {selectedPrintIds.length > 0 && (
+                      <>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPrintIds([])}
+                          className="font-medium text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
+                        >
+                          Kosongkan
+                        </button>
+                      </>
+                    )}
+                  </div>
                   <button
                     type="button"
                     disabled={loadingCetak || !hasAnySectionChecked || selectedPrintIds.length === 0}
                     onClick={() => void handleOpenPrintPreview(selectedPrintIds)}
-                    className="min-h-[34px] px-3 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    className="min-h-[38px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>Cetak ({selectedPrintIds.length})</span>
+                    <Printer className="w-4 h-4" />
+                    <span>
+                      {loadingCetak
+                        ? 'Memuat...'
+                        : `Pratinjau & Cetak (${selectedPrintIds.length})`}
+                    </span>
                   </button>
                 </div>
               </div>
+
+              {(!hasAnySectionChecked || selectedPrintIds.length === 0) && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5">
+                  {!hasAnySectionChecked
+                    ? 'Centang minimal satu komponen rapor di atas untuk mengaktifkan tombol cetak.'
+                    : 'Centang minimal satu siswa (atau klik Siap / Pilih Semua) untuk membuka pratinjau cetak.'}
+                </p>
+              )}
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="relative flex-1 max-w-xs">
