@@ -76,6 +76,14 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+function escapeCssString(value: string): string {
+  return String(value || '')
+    .replace(/[\u0000-\u001f\u007f<>\\]/g, ' ')
+    .replace(/"/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function RaporPrintSheets({
   students,
   raporData,
@@ -170,6 +178,58 @@ export function RaporPrintSheets({
     }
     return map;
   }, [raporData.catatan]);
+
+  const raporNamedPageCss = useMemo(() => {
+    if (docMode !== 'rapor' || !sections.rapor) return '';
+    return students
+      .map((s, idx) => {
+        const nisNisn =
+          [(s.nis || '').trim(), (s.nisn || '').trim()].filter(Boolean).join(' / ') || '-';
+        const leftText = escapeCssString(`${s.nama.toUpperCase()} · NIS/NISN: ${nisNisn}`);
+        const rightText = escapeCssString(`Kelas ${s.kelas} · ${semester} ${tahunAjaran}`);
+        const pageName = `rapor-s-${idx}`;
+        return `
+@page ${pageName} {
+  size: A4 portrait;
+  margin: 10mm 12mm 16mm 12mm;
+  @bottom-left {
+    content: "${leftText}";
+    font-family: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+    font-size: 8pt;
+    font-weight: 700;
+    color: #000000;
+    border-top: 0.75pt solid #000000;
+    margin-top: 3mm;
+    padding-top: 1.5mm;
+    vertical-align: top;
+    white-space: nowrap;
+  }
+  @bottom-center {
+    content: "";
+    border-top: 0.75pt solid #000000;
+    margin-top: 3mm;
+    padding-top: 1.5mm;
+    vertical-align: top;
+  }
+  @bottom-right {
+    content: "${rightText}";
+    font-family: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+    font-size: 8pt;
+    font-weight: 500;
+    color: #000000;
+    border-top: 0.75pt solid #000000;
+    margin-top: 3mm;
+    padding-top: 1.5mm;
+    vertical-align: top;
+    white-space: nowrap;
+  }
+}
+.rapor-named-${idx} {
+  page: ${pageName};
+}`;
+      })
+      .join('\n');
+  }, [docMode, sections.rapor, students, semester, tahunAjaran]);
 
   if (docMode === 'label_map') {
     const pages = chunkArray(students, 8);
@@ -375,7 +435,8 @@ export function RaporPrintSheets({
 
   return (
     <div className="space-y-6 print:space-y-0">
-      {students.map((s) => {
+      {raporNamedPageCss && <style>{raporNamedPageCss}</style>}
+      {students.map((s, studentIdx) => {
         const sProfil = profilMap.get(s.id);
         const sProg = programMap.get(s.id);
         const sEkskul = ekskulMap.get(s.id) || [];
@@ -544,11 +605,10 @@ export function RaporPrintSheets({
             )}
 
             {sections.rapor && (
-              <section className="rapor-sheet-page bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 px-[12mm] py-[10mm] text-black text-[9pt] leading-[1.35]">
-                <table className="w-full border-collapse">
-                  <tbody>
-                    <tr>
-                      <td className="align-top text-black">
+              <section
+                className={`rapor-sheet-page rapor-named-${studentIdx} bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 px-[12mm] py-[10mm] text-black text-[9pt] leading-[1.35]`}
+              >
+                <div className="w-full text-black">
                         {/* Kop Laporan Hasil Belajar */}
                         <div className="flex items-center gap-3 border-b-2 border-black pb-2.5 mb-3.5">
                           {pengaturan.logo_url && (
@@ -1049,24 +1109,7 @@ export function RaporPrintSheets({
                             </div>
                           </div>
                         </div>
-                      </td>
-                    </tr>
-                  </tbody>
-                  <tfoot className="hidden print:table-footer-group">
-                    <tr>
-                      <td className="pt-3">
-                        <div className="flex items-center justify-between gap-4 border-t border-black pt-1.5 text-[8pt] text-black">
-                          <span className="font-bold uppercase">
-                            {s.nama} · NIS/NISN: <span className="tabular-nums">{nisNisnLabel}</span>
-                          </span>
-                          <span className="tabular-nums font-medium whitespace-nowrap shrink-0">
-                            Kelas {s.kelas} · {semester} {tahunAjaran}
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
+                </div>
               </section>
             )}
           </Fragment>
