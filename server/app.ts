@@ -40,6 +40,7 @@ import type {
   WaliReminderTeacherItem,
 } from '../src/types.js';
 import {composeP2atDeskripsi, normalizeP2atTemplates} from '../src/lib/p2atDeskripsi.js';
+import {validateTpDeskripsi} from '../src/lib/tpValidation.js';
 import {
   convertNilaiToPredikat,
   findKonversiSourceMapel,
@@ -68,7 +69,14 @@ import {
   parseScoreValue,
   resolveKatrolHanyaNonRemidi,
 } from './calculations.js';
-import {hashPin, signSessionToken, verifyPin, verifySessionToken} from './crypto.js';
+import {
+  hashPin,
+  SESSION_TTL_REMEMBER_SECONDS,
+  SESSION_TTL_SHORT_SECONDS,
+  signSessionToken,
+  verifyPin,
+  verifySessionToken,
+} from './crypto.js';
 import {
   buildKatrolMap,
   dbAppendActivityLog,
@@ -257,8 +265,13 @@ function buildCookieHeader(req: Request, value: string, maxAgeSeconds: number): 
   return attrs.join('; ');
 }
 
-function setSessionCookie(req: Request, res: Response, token: string): void {
-  res.append('Set-Cookie', buildCookieHeader(req, token, 60 * 60 * 12));
+function setSessionCookie(
+  req: Request,
+  res: Response,
+  token: string,
+  maxAgeSeconds = SESSION_TTL_SHORT_SECONDS
+): void {
+  res.append('Set-Cookie', buildCookieHeader(req, token, maxAgeSeconds));
 }
 
 function clearSessionCookie(req: Request, res: Response): void {
@@ -673,9 +686,11 @@ export function createApiApp(): express.Express {
       await dbUpdateProfile(profile.id, {gagal_login: 0});
     }
 
-    const token = signSessionToken(profile.id, profile.role);
+    const remember = req.body?.remember === true;
+    const ttlSeconds = remember ? SESSION_TTL_REMEMBER_SECONDS : SESSION_TTL_SHORT_SECONDS;
+    const token = signSessionToken(profile.id, profile.role, remember);
     const pengaturan = await dbGetPengaturan();
-    setSessionCookie(req, res, token);
+    setSessionCookie(req, res, token, ttlSeconds);
 
     res.json({
       token,
@@ -6952,6 +6967,11 @@ export function createApiApp(): express.Express {
       res.status(400).json({error: 'Deskripsi TP maksimal 400 karakter.'});
       return;
     }
+    const tpCheck = validateTpDeskripsi(deskripsi);
+    if (!tpCheck.valid) {
+      res.status(400).json({error: tpCheck.reason || 'Format deskripsi TP belum sesuai.'});
+      return;
+    }
 
     const mapel = await dbGetMapelById(mapelId);
     if (!mapel) {
@@ -7035,6 +7055,11 @@ export function createApiApp(): express.Express {
         res.status(400).json({error: 'Deskripsi TP maksimal 400 karakter.'});
         return;
       }
+      const tpCheck = validateTpDeskripsi(cleaned);
+      if (!tpCheck.valid) {
+        res.status(400).json({error: tpCheck.reason || 'Format deskripsi TP belum sesuai.'});
+        return;
+      }
       updates.deskripsi = cleaned;
     }
     if (typeof req.body?.urutan === 'number' && Number.isFinite(req.body.urutan)) {
@@ -7046,6 +7071,75 @@ export function createApiApp(): express.Express {
 
     const tp = await dbUpdateTujuanPembelajaran(existing.id, updates);
     res.json({tp});
+  });
+
+  app.post('/api/tp/batch-delete', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const rawIds = req.body?.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0) {
+      res.status(400).json({error: 'Pilih minimal satu TP untuk dihapus.'});
+      return;
+    }
+
+    const ids = Array.from(
+      new Set(
+        rawIds
+          .map((id: unknown) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 200);
+
+    if (ids.length === 0) {
+      res.status(400).json({error: 'Daftar ID TP tidak valid.'});
+      return;
+    }
+
+    const permCache = new Map<string, boolean>();
+    let deleted = 0;
+    let archived = 0;
+    const processedIds: string[] = [];
+    const deniedIds: string[] = [];
+
+    for (const id of ids) {
+      const existing = await dbGetTujuanPembelajaranById(id);
+      if (!existing) continue;
+
+      const permKey = `${existing.kelas}|${existing.mapel_id}`;
+      let allowed = permCache.get(permKey);
+      if (allowed === undefined) {
+        const mapel = await dbGetMapelById(existing.mapel_id);
+        const perm = await resolveMapelEditPermission(
+          user,
+          existing.kelas,
+          existing.mapel_id,
+          mapel?.hanya_sas
+        );
+        allowed = perm.canEdit;
+        permCache.set(permKey, allowed);
+      }
+
+      if (!allowed) {
+        deniedIds.push(id);
+        continue;
+      }
+
+      const result = await dbDeleteOrArchiveTujuanPembelajaran(existing.id);
+      if (result.archived) archived++;
+      else deleted++;
+      processedIds.push(existing.id);
+    }
+
+    if (processedIds.length === 0 && deniedIds.length > 0) {
+      res.status(403).json({error: 'Anda tidak memiliki izin menghapus TP yang dipilih.'});
+      return;
+    }
+
+    res.json({
+      deleted,
+      archived,
+      processed_ids: processedIds,
+      denied_count: deniedIds.length,
+    });
   });
 
   app.delete('/api/tp/:id', requireAuth, async (req: AuthedRequest, res) => {

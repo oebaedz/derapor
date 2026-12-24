@@ -20,6 +20,7 @@ import {
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {apiFetch, apiFetchCached, getApiCache, invalidateApiCache} from '../lib/api';
 import {checkEydText} from '../lib/eydChecker';
+import {validateTpDeskripsi} from '../lib/tpValidation';
 import type {
   CapaianMapelResponse,
   RaporCapaianMapelItem,
@@ -129,6 +130,9 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
   const [dragOverTpId, setDragOverTpId] = useState<string | null>(null);
   const [copySourceKelas, setCopySourceKelas] = useState('');
   const [copyingTp, setCopyingTp] = useState(false);
+  const [selectedTpIds, setSelectedTpIds] = useState<string[]>([]);
+  const [batchDeletingTp, setBatchDeletingTp] = useState(false);
+  const [confirmDeleteSelectedTpOpen, setConfirmDeleteSelectedTpOpen] = useState(false);
 
   // Per-student capaian state
   const [drafts, setDrafts] = useState<Record<string, StudentCapaianDraft>>({});
@@ -345,10 +349,50 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
     });
   }, [students, search, filterMode, drafts, eydStats.issueSet]);
 
+  const newTpValidation = useMemo(
+    () => (newTpText.trim() ? validateTpDeskripsi(newTpText) : null),
+    [newTpText]
+  );
+
+  const editTpValidation = useMemo(
+    () => (editingTpId && editingTpText.trim() ? validateTpDeskripsi(editingTpText) : null),
+    [editingTpId, editingTpText]
+  );
+
+  const validSelectedTpIds = useMemo(() => {
+    const activeSet = new Set(tpList.map((t) => t.id));
+    return selectedTpIds.filter((id) => activeSet.has(id));
+  }, [selectedTpIds, tpList]);
+
+  const allTpSelected = tpList.length > 0 && validSelectedTpIds.length === tpList.length;
+
+  useEffect(() => {
+    setSelectedTpIds([]);
+  }, [kelas, mapelId]);
+
+  const handleToggleSelectTp = (tpId: string) => {
+    setSelectedTpIds((prev) =>
+      prev.includes(tpId) ? prev.filter((id) => id !== tpId) : [...prev, tpId]
+    );
+  };
+
+  const handleToggleSelectAllTp = () => {
+    if (allTpSelected) {
+      setSelectedTpIds([]);
+    } else {
+      setSelectedTpIds(tpList.map((t) => t.id));
+    }
+  };
+
   const handleAddTp = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newTpText.trim();
     if (!cleaned || !canEdit) return;
+    const check = validateTpDeskripsi(cleaned);
+    if (!check.valid) {
+      toast.error(check.reason || 'Deskripsi TP harus diawali kata kerja aktif.');
+      return;
+    }
     setAddingTp(true);
     try {
       await apiFetch<{tp: TujuanPembelajaranItem}>('/api/tp', {
@@ -368,6 +412,11 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
   const handleSaveTpEdit = async (id: string) => {
     const cleaned = editingTpText.trim();
     if (!cleaned || !canEdit) return;
+    const check = validateTpDeskripsi(cleaned);
+    if (!check.valid) {
+      toast.error(check.reason || 'Deskripsi TP harus diawali kata kerja aktif.');
+      return;
+    }
     setSavingTpEdit(true);
     try {
       await apiFetch<{tp: TujuanPembelajaranItem}>(`/api/tp/${encodeURIComponent(id)}`, {
@@ -382,6 +431,51 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
       toast.error(err instanceof Error ? err.message : 'Gagal memperbarui TP.');
     } finally {
       setSavingTpEdit(false);
+    }
+  };
+
+  const handleBatchDeleteSelectedTp = async () => {
+    setConfirmDeleteSelectedTpOpen(false);
+    if (!canEdit || validSelectedTpIds.length === 0) return;
+    setBatchDeletingTp(true);
+    try {
+      const res = await apiFetch<{
+        deleted: number;
+        archived: number;
+        processed_ids: string[];
+      }>('/api/tp/batch-delete', {
+        method: 'POST',
+        body: JSON.stringify({ids: validSelectedTpIds}),
+      });
+      const removedSet = new Set(res.processed_ids || validSelectedTpIds);
+      setDrafts((prev) => {
+        const next: Record<string, StudentCapaianDraft> = {};
+        for (const [siswaId, d] of Object.entries(prev)) {
+          next[siswaId] = {
+            ...d,
+            tp_tercapai_ids: d.tp_tercapai_ids.filter((tpId) => !removedSet.has(tpId)),
+            tp_bimbingan_ids: d.tp_bimbingan_ids.filter((tpId) => !removedSet.has(tpId)),
+          };
+        }
+        return next;
+      });
+      setSelectedTpIds([]);
+      await reloadFresh(dirtyRef.current);
+      if (res.archived > 0 && res.deleted > 0) {
+        toast.success(
+          `${res.deleted} TP dihapus dan ${res.archived} TP diarsipkan karena sudah dipakai pada capaian siswa.`
+        );
+      } else if (res.archived > 0) {
+        toast.success(
+          `${res.archived} TP diarsipkan karena sudah dipakai pada capaian siswa.`
+        );
+      } else {
+        toast.success(`${res.deleted} Tujuan Pembelajaran dihapus.`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal menghapus TP terpilih.');
+    } finally {
+      setBatchDeletingTp(false);
     }
   };
 
@@ -972,28 +1066,53 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
 
         <div className="p-4 sm:px-5 space-y-3">
           {canEdit && (
-            <form onSubmit={handleAddTp} className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                maxLength={400}
-                value={newTpText}
-                onChange={(e) => setNewTpText(e.target.value)}
-                placeholder="Tambah TP baru, mis. mengidentifikasi sejarah perumusan Pancasila..."
-                className="flex-1 min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
-              <button
-                type="submit"
-                disabled={addingTp || !newTpText.trim()}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {addingTp ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Plus className="w-4 h-4" />
-                )}
-                <span>Tambah TP</span>
-              </button>
-            </form>
+            <div className="space-y-1.5">
+              <form onSubmit={handleAddTp} className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  maxLength={400}
+                  value={newTpText}
+                  onChange={(e) => setNewTpText(e.target.value)}
+                  placeholder="Awali kata kerja aktif, mis. mengidentifikasi sejarah perumusan Pancasila..."
+                  className={`flex-1 min-h-[40px] px-3.5 rounded-xl border text-xs sm:text-sm focus:outline-none focus:ring-2 ${
+                    newTpValidation && !newTpValidation.valid
+                      ? 'border-amber-400 bg-amber-50/30 focus:ring-amber-500'
+                      : 'border-slate-200 focus:ring-teal-600'
+                  }`}
+                />
+                <button
+                  type="submit"
+                  disabled={
+                    addingTp ||
+                    !newTpText.trim() ||
+                    Boolean(newTpValidation && !newTpValidation.valid)
+                  }
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {addingTp ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Plus className="w-4 h-4" />
+                  )}
+                  <span>Tambah TP</span>
+                </button>
+              </form>
+              {newTpValidation && !newTpValidation.valid && (
+                <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] sm:text-xs text-amber-900">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span className="flex-1 min-w-[200px]">{newTpValidation.reason}</span>
+                  {newTpValidation.suggested && (
+                    <button
+                      type="button"
+                      onClick={() => setNewTpText(newTpValidation.suggested!)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-200/80 hover:bg-amber-300 text-amber-950 font-semibold whitespace-nowrap cursor-pointer"
+                    >
+                      Pakai saran
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           )}
 
           {tpList.length === 0 ? (
@@ -1001,9 +1120,53 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
               Belum ada Tujuan Pembelajaran untuk {data.mapel.nama} di Kelas {kelas}. Tambahkan TP di atas atau ketik deskripsi capaian secara langsung pada tabel siswa.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+            <div className="border border-slate-200 rounded-xl overflow-hidden">
+              {canEdit && (
+                <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allTpSelected}
+                      onChange={handleToggleSelectAllTp}
+                      aria-label="Pilih semua TP"
+                      className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer"
+                    />
+                    <span>
+                      {validSelectedTpIds.length > 0
+                        ? `${validSelectedTpIds.length} TP dipilih`
+                        : `Pilih semua (${tpList.length} TP)`}
+                    </span>
+                  </label>
+                  {validSelectedTpIds.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTpIds([])}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 font-medium cursor-pointer"
+                      >
+                        Batal Pilih
+                      </button>
+                      <button
+                        type="button"
+                        disabled={batchDeletingTp}
+                        onClick={() => setConfirmDeleteSelectedTpOpen(true)}
+                        className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {batchDeletingTp ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Hapus Terpilih ({validSelectedTpIds.length})</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="divide-y divide-slate-100">
               {tpList.map((tp, idx) => {
                 const isEditing = editingTpId === tp.id;
+                const isSelected = validSelectedTpIds.includes(tp.id);
                 const canDrag = canEdit && !isEditing && tpList.length > 1 && !reorderingTp;
                 const isDragTarget = dragOverTpId === tp.id && dragTpId !== tp.id;
                 return (
@@ -1032,43 +1195,79 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
                         ? 'opacity-50 bg-slate-50'
                         : isDragTarget
                           ? 'bg-teal-50/70 ring-1 ring-inset ring-teal-500'
-                          : 'bg-white'
+                          : isSelected
+                            ? 'bg-red-50/40'
+                            : 'bg-white'
                     }`}
                   >
                     {isEditing ? (
-                      <div className="flex-1 flex flex-col sm:flex-row gap-2">
-                        <input
-                          type="text"
-                          maxLength={400}
-                          value={editingTpText}
-                          onChange={(e) => setEditingTpText(e.target.value)}
-                          className="flex-1 min-h-[36px] px-3 rounded-lg border border-teal-500 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
-                        />
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={savingTpEdit || !editingTpText.trim()}
-                            onClick={() => void handleSaveTpEdit(tp.id)}
-                            className="min-h-[34px] px-3 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Simpan</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingTpId(null);
-                              setEditingTpText('');
-                            }}
-                            className="min-h-[34px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            Batal
-                          </button>
+                      <div className="flex-1 space-y-1.5">
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            maxLength={400}
+                            value={editingTpText}
+                            onChange={(e) => setEditingTpText(e.target.value)}
+                            className={`flex-1 min-h-[36px] px-3 rounded-lg border text-xs sm:text-sm focus:outline-none focus:ring-2 ${
+                              editTpValidation && !editTpValidation.valid
+                                ? 'border-amber-400 bg-amber-50/30 focus:ring-amber-500'
+                                : 'border-teal-500 focus:ring-teal-500'
+                            }`}
+                          />
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={
+                                savingTpEdit ||
+                                !editingTpText.trim() ||
+                                Boolean(editTpValidation && !editTpValidation.valid)
+                              }
+                              onClick={() => void handleSaveTpEdit(tp.id)}
+                              className="min-h-[34px] px-3 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Simpan</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTpId(null);
+                                setEditingTpText('');
+                              }}
+                              className="min-h-[34px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
                         </div>
+                        {editTpValidation && !editTpValidation.valid && (
+                          <div className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                            <span className="flex-1 min-w-[180px]">{editTpValidation.reason}</span>
+                            {editTpValidation.suggested && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingTpText(editTpValidation.suggested!)}
+                                className="px-2 py-0.5 rounded bg-amber-200/80 hover:bg-amber-300 text-amber-950 font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                Pakai saran
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <>
-                        <div className="flex items-start gap-2 text-xs sm:text-sm text-slate-800 leading-relaxed min-w-0">
+                        <div className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-800 leading-relaxed min-w-0">
+                          {canEdit && (
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => handleToggleSelectTp(tp.id)}
+                              aria-label={`Pilih TP ${idx + 1}`}
+                              className="mt-1 w-4 h-4 rounded border-slate-300 text-red-600 focus:ring-red-500 shrink-0 cursor-pointer"
+                            />
+                          )}
                           {canEdit && tpList.length > 1 && (
                             <span
                               title="Seret untuk mengurutkan"
@@ -1141,6 +1340,7 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </div>
@@ -1508,6 +1708,17 @@ export function CapaianKompetensiPanel({kelas, mapelId, onDirtyChange, onSummary
         tone="danger"
         onConfirm={handleResetAllClass}
         onCancel={() => setConfirmResetAllOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteSelectedTpOpen}
+        title={`Hapus ${validSelectedTpIds.length} TP Terpilih?`}
+        message="TP yang belum dipakai pada capaian siswa akan dihapus permanen. TP yang sudah dipakai akan diarsipkan secara aman agar riwayat siswa tetap utuh."
+        confirmLabel={`Hapus ${validSelectedTpIds.length} TP`}
+        cancelLabel="Batal"
+        tone="danger"
+        onConfirm={() => void handleBatchDeleteSelectedTp()}
+        onCancel={() => setConfirmDeleteSelectedTpOpen(false)}
       />
     </div>
   );

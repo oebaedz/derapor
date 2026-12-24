@@ -1012,7 +1012,7 @@ export function RaporPrintSheets({
                                 {(() => {
                                   const namaOrtu = getNamaOrangTuaWali(s);
                                   return namaOrtu ? (
-                                    <div className="font-bold underline">{namaOrtu}</div>
+                                    <div className="font-bold underline uppercase">{namaOrtu}</div>
                                   ) : (
                                     <div className="font-bold">
                                       ( .................................... )
@@ -1027,7 +1027,7 @@ export function RaporPrintSheets({
                                 </div>
                                 <div>Wali Kelas {s.kelas},</div>
                                 <div className="h-[18mm]" />
-                                <div className="font-bold underline uppercase">{namaWali}</div>
+                                <div className="font-bold underline">{namaWali}</div>
                                 {hasValidNip(nipWali) && (
                                   <div className="text-[8.5pt] tabular-nums">NIP. {nipWali}</div>
                                 )}

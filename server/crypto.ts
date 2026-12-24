@@ -34,11 +34,19 @@ export interface SessionPayload {
   exp: number;
 }
 
-export function signSessionToken(userId: string, role: UserRole): string {
+export const SESSION_TTL_SHORT_SECONDS = 60 * 60 * 12; // 12 jam
+export const SESSION_TTL_REMEMBER_SECONDS = 60 * 60 * 24 * 30; // 30 hari
+
+export function signSessionToken(
+  userId: string,
+  role: UserRole,
+  remember = false
+): string {
+  const ttlSeconds = remember ? SESSION_TTL_REMEMBER_SECONDS : SESSION_TTL_SHORT_SECONDS;
   const payload: SessionPayload = {
     sub: userId,
     role,
-    exp: Date.now() + 1000 * 60 * 60 * 12, // 12 jam
+    exp: Date.now() + 1000 * ttlSeconds,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto

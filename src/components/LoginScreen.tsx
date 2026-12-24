@@ -21,6 +21,25 @@ export function LoginScreen({pengaturan, onSuccess}: Props) {
   const [error, setError] = useState('');
   const [lockedMessage, setLockedMessage] = useState('');
 
+  // Remember login UI preference (only boolean '1'/'0', never stores tokens/PIN)
+  const [rememberMe, setRememberMe] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('ns_remember_login');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleToggleRemember = (checked: boolean) => {
+    setRememberMe(checked);
+    try {
+      window.localStorage.setItem('ns_remember_login', checked ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   // Admin modal state (moved out of main user list into navbar)
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [selectedAdminId, setSelectedAdminId] = useState<string>('');
@@ -115,7 +134,7 @@ export function LoginScreen({pengaturan, onSuccess}: Props) {
         pengaturan: PengaturanData;
       }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({userId: targetUser.id, pin: pinValue}),
+        body: JSON.stringify({userId: targetUser.id, pin: pinValue, remember: rememberMe}),
       });
       toast.success(`Selamat datang, ${res.user.nama}`);
       onSuccess(res.token, res.user, res.pengaturan);
@@ -461,6 +480,23 @@ export function LoginScreen({pengaturan, onSuccess}: Props) {
                 Ketuk angka di bawah atau ketik di keyboard
               </p>
 
+              <label className="mt-3 flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] sm:text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => handleToggleRemember(e.target.checked)}
+                  className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer"
+                />
+                <span>
+                  <span className="font-semibold text-slate-800">
+                    Ingat login di perangkat ini (30 hari)
+                  </span>
+                  <span className="block text-[10px] sm:text-[11px] text-slate-500">
+                    Jangan centang jika memakai komputer bersama.
+                  </span>
+                </span>
+              </label>
+
               {lockedMessage && (
                 <div className="mt-3 p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] sm:text-xs text-red-800 leading-relaxed">
                   {lockedMessage}
@@ -626,6 +662,23 @@ export function LoginScreen({pengaturan, onSuccess}: Props) {
                   );
                 })}
               </div>
+
+              <label className="mt-3 flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => handleToggleRemember(e.target.checked)}
+                  className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer"
+                />
+                <span>
+                  <span className="font-semibold text-slate-800">
+                    Ingat login di perangkat ini (30 hari)
+                  </span>
+                  <span className="block text-[10px] text-slate-500">
+                    Jangan centang jika memakai komputer bersama.
+                  </span>
+                </span>
+              </label>
 
               {adminLockedMessage && (
                 <div className="mt-3 p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed">
