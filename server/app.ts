@@ -40,6 +40,7 @@ import type {
   WaliReminderTeacherItem,
 } from '../src/types.js';
 import {composeP2atDeskripsi, normalizeP2atTemplates} from '../src/lib/p2atDeskripsi.js';
+import {normalizeRaporPrintConfig} from '../src/lib/raporPrintConfig.js';
 import {validateTpDeskripsi} from '../src/lib/tpValidation.js';
 import {
   convertNilaiToPredikat,
@@ -2707,6 +2708,9 @@ export function createApiApp(): express.Express {
     }
     if (req.body?.template_deskripsi_p2at && typeof req.body.template_deskripsi_p2at === 'object') {
       updates.template_deskripsi_p2at = normalizeP2atTemplates(req.body.template_deskripsi_p2at);
+    }
+    if (req.body?.rapor_print_config && typeof req.body.rapor_print_config === 'object') {
+      updates.rapor_print_config = normalizeRaporPrintConfig(req.body.rapor_print_config);
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'waha_groups')) {
       const rawGroups = req.body?.waha_groups;

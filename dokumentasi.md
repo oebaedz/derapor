@@ -213,6 +213,7 @@ Bagi akun dengan izin `rapor.edit_identitas`, tombol **Identitas** tersedia di h
 - **Pintasan Langsung:** pada tabel desktop, indikator status `Profil`, `Program`, dan `Catatan` bisa diklik untuk langsung melompat ke tab dan siswa yang belum lengkap.
 - **Panduan Tombol Nonaktif:** bila tombol **Pratinjau & Cetak** belum bisa ditekan, pesan bantuan di bawah tombol menjelaskan apakah belum ada bagian cetakan yang dicentang atau belum ada siswa terpilih.
 - **Kunci Status Kelas:** kelas dapat berstatus **`draft`**, **`siap_cetak`** (terkunci bagi non-admin), atau **`sudah_dicetak`** (terkunci bagi non-admin).
+- **Atur Tampilan Cetak:** pada mode pratinjau rapor (`docMode = rapor`), tombol **Atur Tampilan** menyediakan preset cepat (`Standar`, `Hemat Kertas`, `Ekstra Jelas`, `Klasik Serif`), pilihan jenis & ukuran huruf (`pt`), tinggi baris, margin kertas (`mm`), padding sel, tinggi tanda tangan & kotak Tanggapan Orang Tua/Wali, serta saklar footer, warna header tabel, dan huruf kapital nama Ortu/Wali. Perubahan langsung tampil sebagai draf browser; Admin dapat menyimpan permanen untuk seluruh akun.
 
 ---
 
@@ -459,7 +460,7 @@ Pada **Admin → Setting & Profil Sekolah**:
 | `smf_guru_mapel` | Tabel | Pemetaan `(guru_id, kelas, mapel_id)`. |
 | `smf_nilai` | Tabel | Nilai per `(siswa_id, mapel_id)`: `sas`, `rt`, `rph`, `nilai_remidi`, `diubah_pada`, `diubah_oleh`. |
 | `smf_katrol_nilai` | Tabel | Aturan kalibrasi nilai per `(kelas, mapel_id)`: `poin_tambah`, `batas_atas`, `mode_non_remidi`. |
-| `smf_pengaturan` | Tabel | Konfigurasi baris tunggal `id = 1`: saklar operasional (termasuk `katrol_hanya_non_remidi`), profil sekolah, kepala sekolah, `konversi_program`, `template_deskripsi_p2at`, `waha_groups`, `akses_peran` (JSONB), `eyd_config` (JSONB). |
+| `smf_pengaturan` | Tabel | Konfigurasi baris tunggal `id = 1`: saklar operasional (termasuk `katrol_hanya_non_remidi`), profil sekolah, kepala sekolah, `konversi_program`, `template_deskripsi_p2at`, `waha_groups`, `akses_peran` (JSONB), `eyd_config` (JSONB), `rapor_print_config` (JSONB). |
 | `smf_wa_logs` | Tabel | Riwayat pengiriman WA (`pengingat`, `wali_lengkap`, `ringkasan`, `broadcast`). |
 | `smf_tujuan_pembelajaran` | Tabel | Daftar TP per `(kelas, mapel_id)`. |
 | `smf_rapor_capaian_mapel` | Tabel | Pilihan TP tercapai/bimbingan & deskripsi capaian per `(siswa_id, mapel_id)`. |
@@ -500,6 +501,7 @@ Pada **Admin → Setting & Profil Sekolah**:
 18. `20261221_eyd_config.sql` — kolom `eyd_config` (JSONB) pada `smf_pengaturan` *(sudah termasuk sub-objek `catatan_wali` — tidak perlu migrasi baru).*
 19. `20261221_katrol_mode_non_remidi.sql` — kolom `katrol_hanya_non_remidi` pada `smf_pengaturan` dan `mode_non_remidi` pada `smf_katrol_nilai`.
 20. `20261223_p2at_level_deskripsi.sql` — tabel `smf_program_level_deskripsi`, kolom `level_program` pada `smf_rapor_program`, dan kolom `template_deskripsi_p2at` pada `smf_pengaturan`.
+21. `20261224_rapor_print_config.sql` — kolom `rapor_print_config` (JSONB) pada `smf_pengaturan` untuk menyimpan pengaturan tampilan cetak rapor A4.
 
 ---
 

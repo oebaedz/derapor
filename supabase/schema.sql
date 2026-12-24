@@ -806,3 +806,8 @@ alter table public.smf_pengaturan
   add column if not exists template_deskripsi_p2at jsonb not null default
     '{"Sangat Baik":"Murid menunjukkan penguasaan yang sangat baik dalam {deskripsi}.","Baik":"Murid menunjukkan penguasaan yang baik dalam {deskripsi}.","Cukup":"Murid mulai mampu {deskripsi}, dan perlu penguatan lebih lanjut."}'::jsonb;
 
+-- 13. Pengaturan Tampilan Cetak Rapor A4
+alter table public.smf_pengaturan
+  add column if not exists rapor_print_config jsonb not null default
+    '{"font_family":"dm_sans","heading_font_family":"plus_jakarta","table_font_pt":9,"heading_font_pt":10,"identity_font_pt":9.5,"footer_font_pt":8,"line_height":1.35,"margin_top_mm":10,"margin_x_mm":12,"margin_bottom_mm":16,"cell_padding_y_mm":1.5,"ttd_space_mm":18,"tanggapan_height_mm":22,"nama_ortu_uppercase":true,"nama_wali_uppercase":false,"show_footer":true,"table_header_bg":true}'::jsonb;
+

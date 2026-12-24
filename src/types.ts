@@ -1,3 +1,5 @@
+import type {RaporPrintConfig} from './lib/raporPrintConfig';
+
 export type UserRole = 'admin' | 'guru' | 'panitia';
 
 export type AccessGroupKey = 'guru' | 'wali_kelas' | 'panitia';
@@ -186,6 +188,8 @@ export interface PengaturanData {
   eyd_config_migration_required?: boolean;
   template_deskripsi_p2at?: Record<string, string>;
   template_deskripsi_p2at_migration_required?: boolean;
+  rapor_print_config?: RaporPrintConfig;
+  rapor_print_config_migration_required?: boolean;
   nama_sekolah: string;
   judul_sumatif: string;
   nama_app: string;

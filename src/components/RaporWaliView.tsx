@@ -19,6 +19,7 @@ import {
   Save,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Tags,
   Trash2,
@@ -33,6 +34,10 @@ import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {formatTanggalIndo, toDateInputValue} from '../lib/dateFormat';
 import {checkEydText, getEffectiveEydConfig} from '../lib/eydChecker';
 import {hasPermission} from '../lib/permissions';
+import {
+  normalizeRaporPrintConfig,
+  type RaporPrintConfig,
+} from '../lib/raporPrintConfig';
 import {readNavViewState, readViewState, writeViewState} from '../lib/viewStateCache';
 import type {
   PengaturanData,
@@ -53,6 +58,7 @@ import {
   type RaporDocMode,
   type RaporPrintSections,
 } from './RaporPrintSheets';
+import {RaporPrintSettingsPanel} from './RaporPrintSettingsPanel';
 import {EydHint} from './EydHint';
 import {useToast} from './ToastProvider';
 
@@ -264,6 +270,17 @@ interface RaporUiState {
 }
 
 const RAPOR_VIEW_KEY = 'rapor_wali';
+const RAPOR_PRINT_DRAFT_KEY = 'ns_rapor_print_draft_v1';
+
+function readStoredPrintDraft(): RaporPrintConfig | null {
+  try {
+    const raw = window.localStorage.getItem(RAPOR_PRINT_DRAFT_KEY);
+    if (!raw) return null;
+    return normalizeRaporPrintConfig(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
 
 export function RaporWaliView({
   user,
@@ -357,6 +374,11 @@ export function RaporWaliView({
   const [printSections, setPrintSections] = useState<RaporPrintSections>(
     resolvedUi.printSections
   );
+  const [showPrintSettings, setShowPrintSettings] = useState(false);
+  const [printConfigOverride, setPrintConfigOverride] = useState<RaporPrintConfig | null>(() =>
+    readStoredPrintDraft()
+  );
+  const [savingPrintConfig, setSavingPrintConfig] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
@@ -365,6 +387,13 @@ export function RaporWaliView({
   } | null>(null);
 
   const effectivePengaturan = data?.pengaturan || pengaturanProp;
+  const schoolPrintConfig = useMemo(
+    () => normalizeRaporPrintConfig(effectivePengaturan?.rapor_print_config),
+    [effectivePengaturan?.rapor_print_config]
+  );
+  const effectivePrintConfig = printConfigOverride ?? schoolPrintConfig;
+  const printConfigDirty =
+    JSON.stringify(effectivePrintConfig) !== JSON.stringify(schoolPrintConfig);
   const hasMonitoringAll =
     user.role === 'admin' || hasPermission(user, effectivePengaturan, 'monitoring.kelengkapan_all');
   const activeKelasName = data?.kelas || selectedKelas || user.kelas_wali || '';
@@ -399,6 +428,52 @@ export function RaporWaliView({
       : canEditEkskulWali
         ? 'Simpan Ekskul'
         : 'Simpan Program';
+
+  const handleChangePrintConfig = useCallback((next: RaporPrintConfig) => {
+    const normalized = normalizeRaporPrintConfig(next);
+    setPrintConfigOverride(normalized);
+    try {
+      window.localStorage.setItem(RAPOR_PRINT_DRAFT_KEY, JSON.stringify(normalized));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }, []);
+
+  const handleResetPrintToSchoolDefault = useCallback(() => {
+    setPrintConfigOverride(null);
+    try {
+      window.localStorage.removeItem(RAPOR_PRINT_DRAFT_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    toast.success('Tampilan cetak dikembalikan ke default sekolah.');
+  }, [toast]);
+
+  const handleSavePrintConfigGlobal = useCallback(async () => {
+    if (user.role !== 'admin') return;
+    setSavingPrintConfig(true);
+    try {
+      const payload = normalizeRaporPrintConfig(effectivePrintConfig);
+      const res = await apiFetch<{pengaturan: PengaturanData}>('/api/admin/pengaturan', {
+        method: 'PATCH',
+        body: JSON.stringify({rapor_print_config: payload}),
+      });
+      setData((prev) => (prev ? {...prev, pengaturan: res.pengaturan} : prev));
+      setPrintConfigOverride(null);
+      try {
+        window.localStorage.removeItem(RAPOR_PRINT_DRAFT_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      toast.success('Pengaturan tampilan cetak rapor disimpan permanen untuk semua akun.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal menyimpan pengaturan tampilan cetak rapor.'
+      );
+    } finally {
+      setSavingPrintConfig(false);
+    }
+  }, [user.role, effectivePrintConfig, toast]);
 
   useEffect(() => {
     const nextMode = !canCetakRapor && initialPageMode === 'cetak' ? 'isian' : initialPageMode;
@@ -1924,30 +1999,67 @@ export function RaporWaliView({
                   </div>
                 )}
 
-                <div className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg">
-                  <ZoomIn className="w-3.5 h-3.5 text-slate-500 mx-1.5" />
-                  {(
-                    [
-                      {id: 'fit', label: 'Fit'},
-                      {id: '75', label: '75%'},
-                      {id: '100', label: '100%'},
-                    ] as const
-                  ).map((z) => (
+                <div className="flex flex-wrap items-center gap-2">
+                  {docMode === 'rapor' && (
                     <button
-                      key={z.id}
                       type="button"
-                      onClick={() => setPreviewZoom(z.id)}
-                      className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                        previewZoom === z.id
-                          ? 'bg-white text-teal-800 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                      onClick={() => setShowPrintSettings((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                        showPrintSettings
+                          ? 'bg-teal-700 text-white border-teal-700'
+                          : printConfigDirty
+                            ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                       }`}
                     >
-                      {z.label}
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>Atur Tampilan</span>
+                      {printConfigDirty && !showPrintSettings && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                      )}
                     </button>
-                  ))}
+                  )}
+
+                  <div className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg">
+                    <ZoomIn className="w-3.5 h-3.5 text-slate-500 mx-1.5" />
+                    {(
+                      [
+                        {id: 'fit', label: 'Fit'},
+                        {id: '75', label: '75%'},
+                        {id: '100', label: '100%'},
+                      ] as const
+                    ).map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        onClick={() => setPreviewZoom(z.id)}
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                          previewZoom === z.id
+                            ? 'bg-white text-teal-800 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {z.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
+
+              {docMode === 'rapor' && showPrintSettings && (
+                <RaporPrintSettingsPanel
+                  config={effectivePrintConfig}
+                  isAdmin={user.role === 'admin'}
+                  saving={savingPrintConfig}
+                  dirty={printConfigDirty}
+                  migrationRequired={effectivePengaturan?.rapor_print_config_migration_required}
+                  hasLocalOverride={printConfigOverride !== null}
+                  onChange={handleChangePrintConfig}
+                  onSaveGlobal={handleSavePrintConfigGlobal}
+                  onResetToSchoolDefault={handleResetPrintToSchoolDefault}
+                  onClose={() => setShowPrintSettings(false)}
+                />
+              )}
             </div>
 
             {!hasAnySectionChecked ? (
@@ -1972,6 +2084,7 @@ export function RaporWaliView({
                     dimensiMeta={DIMENSI_PROFIL_LULUSAN}
                     sections={printSections}
                     docMode={docMode}
+                    printConfig={effectivePrintConfig}
                   />
                 </div>
               </div>

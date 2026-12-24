@@ -27,6 +27,7 @@ import type {
 import {normalizeKatrolModeOverride, resolveKatrolHanyaNonRemidi} from './calculations.js';
 import {normalizeKonversiConfig} from '../src/lib/programKonversi.js';
 import {normalizeP2atTemplates} from '../src/lib/p2atDeskripsi.js';
+import {normalizeRaporPrintConfig} from '../src/lib/raporPrintConfig.js';
 import {normalizeEydConfig} from '../src/lib/eydChecker.js';
 import {
   normalizeAccountOverride,
@@ -175,6 +176,9 @@ function normalizePengaturanRow(
   const hasTemplateP2atColumn = Boolean(
     row && Object.prototype.hasOwnProperty.call(row, 'template_deskripsi_p2at')
   );
+  const hasRaporPrintConfigColumn = Boolean(
+    row && Object.prototype.hasOwnProperty.call(row, 'rapor_print_config')
+  );
   return {
     id: 1,
     input_dibuka: row?.input_dibuka ?? true,
@@ -194,6 +198,8 @@ function normalizePengaturanRow(
     eyd_config_migration_required: Boolean(row && !hasEydConfigColumn),
     template_deskripsi_p2at: normalizeP2atTemplates(row?.template_deskripsi_p2at),
     template_deskripsi_p2at_migration_required: Boolean(row && !hasTemplateP2atColumn),
+    rapor_print_config: normalizeRaporPrintConfig(row?.rapor_print_config),
+    rapor_print_config_migration_required: Boolean(row && !hasRaporPrintConfigColumn),
     nama_sekolah: row?.nama_sekolah || 'SMP Darul Lughah Wal Karomah',
     judul_sumatif: row?.judul_sumatif || 'Asesmen Sumatif Akhir Semester',
     nama_app: row?.nama_app || 'Nilai Sumatif',
@@ -287,6 +293,11 @@ export async function dbUpdatePengaturan(updates: Partial<PengaturanData>): Prom
       if (error.message.toLowerCase().includes('template_deskripsi_p2at')) {
         throw new Error(
           'Kolom template_deskripsi_p2at belum ada di database. Silakan jalankan supabase/migrations/20261223_p2at_level_deskripsi.sql di Supabase SQL Editor.'
+        );
+      }
+      if (error.message.toLowerCase().includes('rapor_print_config')) {
+        throw new Error(
+          'Kolom rapor_print_config belum ada di database. Silakan jalankan supabase/migrations/20261224_rapor_print_config.sql di Supabase SQL Editor.'
         );
       }
       if (error.message.toLowerCase().includes('deadline_remidi')) {

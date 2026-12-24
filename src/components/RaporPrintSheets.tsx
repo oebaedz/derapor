@@ -1,5 +1,11 @@
 import {Fragment, useMemo} from 'react';
 import {formatTanggalIndo} from '../lib/dateFormat';
+import {
+  getRaporFontCss,
+  getRaporHeadingFontCss,
+  normalizeRaporPrintConfig,
+  type RaporPrintConfig,
+} from '../lib/raporPrintConfig';
 import type {
   RaporCatatanItem,
   RaporCetakDataResponse,
@@ -31,6 +37,7 @@ interface Props {
   dimensiMeta: DimensiMetaItem[];
   sections: RaporPrintSections;
   docMode?: RaporDocMode;
+  printConfig?: RaporPrintConfig;
 }
 
 function inferFase(kelas: string): string {
@@ -91,8 +98,18 @@ export function RaporPrintSheets({
   dimensiMeta,
   sections,
   docMode = 'rapor',
+  printConfig: printConfigProp,
 }: Props) {
   const {pengaturan, kelas} = raporData;
+  const printConfig = useMemo(
+    () => normalizeRaporPrintConfig(printConfigProp ?? pengaturan.rapor_print_config),
+    [printConfigProp, pengaturan.rapor_print_config]
+  );
+  const bodyFontCss = useMemo(() => getRaporFontCss(printConfig.font_family), [printConfig.font_family]);
+  const headingFontCss = useMemo(
+    () => getRaporHeadingFontCss(printConfig.heading_font_family, printConfig.font_family),
+    [printConfig.heading_font_family, printConfig.font_family]
+  );
   const kotaTtd = (pengaturan.kota_ttd || 'Kraksaan').trim();
   const tanggalRapor = formatTanggalIndo(pengaturan.tanggal_rapor) || pengaturan.tanggal_rapor || '-';
   const namaKepsek = (pengaturan.nama_kepsek || '').trim() || '........................................';
@@ -180,22 +197,88 @@ export function RaporPrintSheets({
   }, [raporData.catatan]);
 
   const raporNamedPageCss = useMemo(() => {
-    if (docMode !== 'rapor' || !sections.rapor) return '';
-    return students
+    if (docMode !== 'rapor') return '';
+    const scopeCss = `
+.rapor-print-scope {
+  font-family: ${bodyFontCss};
+}
+.rapor-print-scope .font-display {
+  font-family: ${headingFontCss};
+}
+.rapor-print-scope .rp-sheet {
+  padding: ${printConfig.margin_top_mm}mm ${printConfig.margin_x_mm}mm;
+}
+.rapor-print-scope .rp-sheet-rapor {
+  font-size: ${printConfig.table_font_pt}pt;
+  line-height: ${printConfig.line_height};
+}
+.rapor-print-scope .rp-section-title {
+  font-family: ${headingFontCss};
+  font-size: ${printConfig.heading_font_pt}pt;
+}
+.rapor-print-scope .rp-table {
+  font-size: ${printConfig.table_font_pt}pt;
+  line-height: ${printConfig.line_height};
+}
+.rapor-print-scope .rp-table th,
+.rapor-print-scope .rp-table td {
+  padding-top: ${printConfig.cell_padding_y_mm}mm;
+  padding-bottom: ${printConfig.cell_padding_y_mm}mm;
+}
+.rapor-print-scope .rp-table tr.bg-neutral-100,
+.rapor-print-scope .rp-table tr.bg-neutral-50 {
+  background-color: ${printConfig.table_header_bg ? '#f5f5f5' : 'transparent'};
+}
+.rapor-print-scope .rp-identity {
+  font-size: ${printConfig.identity_font_pt}pt;
+  line-height: ${printConfig.line_height};
+}
+.rapor-print-scope .rp-ttd-space {
+  height: ${printConfig.ttd_space_mm}mm;
+}
+.rapor-print-scope .rp-tanggapan-box {
+  min-height: ${printConfig.tanggapan_height_mm}mm;
+}
+@media print {
+  .rapor-print-scope .rapor-sheet-page {
+    padding: 0 !important;
+  }
+}
+@page rapor-cover-id {
+  size: A4 portrait;
+  margin: ${printConfig.margin_top_mm}mm ${printConfig.margin_x_mm}mm ${printConfig.margin_top_mm}mm ${printConfig.margin_x_mm}mm;
+}
+.rapor-named-cover-id {
+  page: rapor-cover-id;
+}`;
+
+    if (!sections.rapor) return scopeCss;
+
+    const studentPagesCss = students
       .map((s, idx) => {
+        const pageName = `rapor-s-${idx}`;
+        if (!printConfig.show_footer) {
+          return `
+@page ${pageName} {
+  size: A4 portrait;
+  margin: ${printConfig.margin_top_mm}mm ${printConfig.margin_x_mm}mm ${printConfig.margin_top_mm}mm ${printConfig.margin_x_mm}mm;
+}
+.rapor-named-${idx} {
+  page: ${pageName};
+}`;
+        }
         const nisNisn =
           [(s.nis || '').trim(), (s.nisn || '').trim()].filter(Boolean).join(' / ') || '-';
         const leftText = escapeCssString(`${s.nama.toUpperCase()} · NIS/NISN: ${nisNisn}`);
         const rightText = escapeCssString(`Kelas ${s.kelas} · ${semester} ${tahunAjaran}`);
-        const pageName = `rapor-s-${idx}`;
         return `
 @page ${pageName} {
   size: A4 portrait;
-  margin: 10mm 12mm 16mm 12mm;
+  margin: ${printConfig.margin_top_mm}mm ${printConfig.margin_x_mm}mm ${printConfig.margin_bottom_mm}mm ${printConfig.margin_x_mm}mm;
   @bottom-left {
     content: "${leftText}";
-    font-family: "DM Sans", ui-sans-serif, system-ui, sans-serif;
-    font-size: 8pt;
+    font-family: ${bodyFontCss};
+    font-size: ${printConfig.footer_font_pt}pt;
     font-weight: 700;
     color: #000000;
     border-top: 0.75pt solid #000000;
@@ -213,8 +296,8 @@ export function RaporPrintSheets({
   }
   @bottom-right {
     content: "${rightText}";
-    font-family: "DM Sans", ui-sans-serif, system-ui, sans-serif;
-    font-size: 8pt;
+    font-family: ${bodyFontCss};
+    font-size: ${printConfig.footer_font_pt}pt;
     font-weight: 500;
     color: #000000;
     border-top: 0.75pt solid #000000;
@@ -229,7 +312,9 @@ export function RaporPrintSheets({
 }`;
       })
       .join('\n');
-  }, [docMode, sections.rapor, students, semester, tahunAjaran]);
+
+    return `${scopeCss}\n${studentPagesCss}`;
+  }, [docMode, sections.rapor, students, semester, tahunAjaran, printConfig, bodyFontCss, headingFontCss]);
 
   if (docMode === 'label_map') {
     const pages = chunkArray(students, 8);
@@ -434,7 +519,7 @@ export function RaporPrintSheets({
   }
 
   return (
-    <div className="space-y-6 print:space-y-0">
+    <div className="rapor-print-scope space-y-6 print:space-y-0">
       {raporNamedPageCss && <style>{raporNamedPageCss}</style>}
       {students.map((s, studentIdx) => {
         const sProfil = profilMap.get(s.id);
@@ -458,7 +543,7 @@ export function RaporPrintSheets({
         return (
           <Fragment key={s.id}>
             {sections.cover && (
-              <section className="rapor-sheet-page rapor-sheet-cover bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[297mm] px-[12mm] py-[10mm] flex flex-col justify-between text-center text-black">
+              <section className="rapor-sheet-page rapor-sheet-cover rapor-named-cover-id rp-sheet bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[297mm] px-[12mm] py-[10mm] flex flex-col justify-between text-center text-black">
                 <div className="pt-12 space-y-5">
                   {pengaturan.logo_url && (
                     <div className="flex justify-center">
@@ -521,7 +606,7 @@ export function RaporPrintSheets({
             )}
 
             {sections.identitas && (
-              <section className="rapor-sheet-page rapor-sheet-identitas bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[297mm] px-[12mm] py-[10mm] text-black text-[9.5pt] leading-snug flex flex-col">
+              <section className="rapor-sheet-page rapor-sheet-identitas rapor-named-cover-id rp-sheet bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 min-h-[297mm] px-[12mm] py-[10mm] text-black rp-identity flex flex-col">
                 <div>
                   <div className="text-center border-b-2 border-black pb-3 mb-5">
                     <div className="font-display text-[13.5pt] font-bold uppercase tracking-wide">
@@ -542,7 +627,7 @@ export function RaporPrintSheets({
                     )}
                   </div>
 
-                  <table className="w-full border-collapse text-[9.5pt] text-black">
+                  <table className="w-full border-collapse rp-identity text-black">
                     <tbody>
                       {[
                         ['1.', 'Nama Lengkap Peserta Didik', s.nama],
@@ -589,12 +674,12 @@ export function RaporPrintSheets({
                     </div>
                   </div>
 
-                  <div className="justify-self-center w-64 text-[9.5pt] text-center">
+                  <div className="justify-self-center w-64 rp-identity text-center">
                     <div>
                       {kotaTtd}, {tglDiterima}
                     </div>
                     <div>Kepala Sekolah,</div>
-                    <div className="h-[18mm]" />
+                    <div className="rp-ttd-space" />
                     <div className="font-bold underline">{namaKepsek}</div>
                     {hasValidNip(nipKepsek) && (
                       <div className="text-[8.5pt] tabular-nums">NIP. {nipKepsek}</div>
@@ -606,7 +691,7 @@ export function RaporPrintSheets({
 
             {sections.rapor && (
               <section
-                className={`rapor-sheet-page rapor-named-${studentIdx} bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 px-[12mm] py-[10mm] text-black text-[9pt] leading-[1.35]`}
+                className={`rapor-sheet-page rapor-named-${studentIdx} rp-sheet rp-sheet-rapor bg-white border border-slate-300 shadow-xs mx-auto w-[210mm] shrink-0 px-[12mm] py-[10mm] text-black`}
               >
                 <div className="w-full text-black">
                         {/* Kop Laporan Hasil Belajar */}
@@ -642,7 +727,7 @@ export function RaporPrintSheets({
                         </div>
 
                         {/* Identitas Singkat Siswa */}
-                        <div className="grid grid-cols-[minmax(0,1.52fr)_minmax(0,0.78fr)] gap-x-5 gap-y-1 text-[9.5pt] mb-4">
+                        <div className="grid grid-cols-[minmax(0,1.52fr)_minmax(0,0.78fr)] gap-x-5 gap-y-1 rp-identity mb-4">
                           <table className="w-full border-collapse text-black">
                             <tbody>
                               <tr className="align-top">
@@ -714,10 +799,10 @@ export function RaporPrintSheets({
 
                         {/* A. Nilai Akademik dan Capaian Kompetensi */}
                         <div className="mb-4">
-                          <div className="rapor-heading-keep font-display text-[10pt] font-bold mb-1.5">
+                          <div className="rapor-heading-keep rp-section-title font-bold mb-1.5">
                             A. Nilai Akademik dan Capaian Kompetensi
                           </div>
-                          <table className="w-full border-collapse border border-black text-[9pt] text-black">
+                          <table className="rp-table w-full border-collapse border border-black text-black">
                             <thead>
                               <tr className="bg-neutral-100 font-bold text-center">
                                 <th className="border border-black py-1.5 px-1.5 w-9 text-center">
@@ -830,10 +915,10 @@ export function RaporPrintSheets({
 
                         {/* B. Dimensi Profil Lulusan */}
                         <div className="mb-4">
-                          <div className="rapor-heading-keep font-display text-[10pt] font-bold mb-1.5">
+                          <div className="rapor-heading-keep rp-section-title font-bold mb-1.5">
                             B. Dimensi Profil Lulusan
                           </div>
-                          <table className="w-full border-collapse border border-black text-[9pt] text-black">
+                          <table className="rp-table w-full border-collapse border border-black text-black">
                             <thead>
                               <tr className="bg-neutral-100 font-bold text-center">
                                 <th className="border border-black py-1.5 px-1.5 w-9 text-center">
@@ -876,10 +961,10 @@ export function RaporPrintSheets({
 
                         {/* C. Program Unggulan */}
                         <div className="rapor-avoid-break mb-4">
-                          <div className="font-display text-[10pt] font-bold mb-1.5">
+                          <div className="rp-section-title font-bold mb-1.5">
                             C. Program Unggulan
                           </div>
-                          <table className="w-full border-collapse border border-black text-[9pt] text-black">
+                          <table className="rp-table w-full border-collapse border border-black text-black">
                             <thead>
                               <tr className="bg-neutral-100 font-bold text-center">
                                 <th className="border border-black py-1.5 px-1.5 w-9 text-center">
@@ -940,10 +1025,10 @@ export function RaporPrintSheets({
 
                         {/* D. Ekstrakurikuler */}
                         <div className="rapor-avoid-break mb-4">
-                          <div className="font-display text-[10pt] font-bold mb-1.5">
+                          <div className="rp-section-title font-bold mb-1.5">
                             D. Ekstrakurikuler
                           </div>
-                          <table className="w-full border-collapse border border-black text-[9pt] text-black">
+                          <table className="rp-table w-full border-collapse border border-black text-black">
                             <thead>
                               <tr className="bg-neutral-100 font-bold text-center">
                                 <th className="border border-black py-1.5 px-1.5 w-9 text-center">
@@ -997,10 +1082,10 @@ export function RaporPrintSheets({
                           {/* E. Ketidakhadiran & F. Catatan Wali Kelas */}
                           <div className="grid grid-cols-12 gap-4 items-stretch mb-4">
                             <div className="col-span-5 flex flex-col">
-                              <div className="font-display text-[10pt] font-bold mb-1.5">
+                              <div className="rp-section-title font-bold mb-1.5">
                                 E. Ketidakhadiran
                               </div>
-                              <table className="w-full border-collapse border border-black text-[9pt] text-black flex-1">
+                              <table className="rp-table w-full border-collapse border border-black text-black flex-1">
                                 <tbody>
                                   <tr>
                                     <td className="border border-black py-1.5 px-2.5">Sakit</td>
@@ -1027,10 +1112,10 @@ export function RaporPrintSheets({
                             </div>
 
                             <div className="col-span-7 flex flex-col">
-                              <div className="font-display text-[10pt] font-bold mb-1.5">
+                              <div className="rp-section-title font-bold mb-1.5">
                                 F. Catatan Wali Kelas
                               </div>
-                              <div className="flex-1 border border-black p-2.5 text-[9pt] leading-snug whitespace-pre-line min-h-[78px]">
+                              <div className="rp-table flex-1 border border-black p-2.5 whitespace-pre-line min-h-[78px]">
                                 {(sCatatan?.catatan_wali || '').trim() || '-'}
                               </div>
                             </div>
@@ -1039,10 +1124,10 @@ export function RaporPrintSheets({
                           {/* G. Keputusan Kenaikan Kelas / Kelulusan (Semester Genap) */}
                           {showKeputusanBox && (
                             <div className="mb-4">
-                              <div className="font-display text-[10pt] font-bold mb-1.5">
+                              <div className="rp-section-title font-bold mb-1.5">
                                 G. Keputusan Kenaikan Kelas / Kelulusan
                               </div>
-                              <div className="border border-black px-3 py-2 text-[9pt] leading-snug">
+                              <div className="rp-table border border-black px-3 py-2">
                                 Berdasarkan pencapaian seluruh kompetensi peserta didik pada
                                 semester genap tahun ajaran {tahunAjaran}, peserta didik
                                 dinyatakan:{' '}
@@ -1056,23 +1141,29 @@ export function RaporPrintSheets({
 
                           {/* Tanggapan Orang Tua / Wali */}
                           <div className="mb-4">
-                            <div className="font-display text-[10pt] font-bold mb-1.5">
+                            <div className="rp-section-title font-bold mb-1.5">
                               {showKeputusanBox ? 'H.' : 'G.'} Tanggapan Orang Tua / Wali
                             </div>
-                            <div className="w-full border border-black min-h-[22mm] p-2.5 text-[9pt]" />
+                            <div className="rp-tanggapan-box rp-table w-full border border-black p-2.5" />
                           </div>
 
                           {/* Blok Tanda Tangan (Align Center, tanpa "Mengetahui" pada Orang Tua) */}
-                          <div className="pt-3 space-y-5 text-[9.5pt] text-black">
+                          <div className="pt-3 space-y-5 rp-identity text-black">
                             <div className="grid grid-cols-2 gap-8">
                               <div className="text-center">
                                 <div aria-hidden="true">&nbsp;</div>
                                 <div>Orang Tua / Wali,</div>
-                                <div className="h-[18mm]" />
+                                <div className="rp-ttd-space" />
                                 {(() => {
                                   const namaOrtu = getNamaOrangTuaWali(s);
                                   return namaOrtu ? (
-                                    <div className="font-bold underline uppercase">{namaOrtu}</div>
+                                    <div
+                                      className={`font-bold underline ${
+                                        printConfig.nama_ortu_uppercase ? 'uppercase' : ''
+                                      }`}
+                                    >
+                                      {namaOrtu}
+                                    </div>
                                   ) : (
                                     <div className="font-bold">
                                       ( .................................... )
@@ -1086,8 +1177,14 @@ export function RaporPrintSheets({
                                   {kotaTtd}, {tanggalRapor}
                                 </div>
                                 <div>Wali Kelas {s.kelas},</div>
-                                <div className="h-[18mm]" />
-                                <div className="font-bold underline">{namaWali}</div>
+                                <div className="rp-ttd-space" />
+                                <div
+                                  className={`font-bold underline ${
+                                    printConfig.nama_wali_uppercase ? 'uppercase' : ''
+                                  }`}
+                                >
+                                  {namaWali}
+                                </div>
                                 {hasValidNip(nipWali) && (
                                   <div className="text-[8.5pt] tabular-nums">NIP. {nipWali}</div>
                                 )}
@@ -1098,7 +1195,7 @@ export function RaporPrintSheets({
                               <div className="w-64 text-center">
                                 <div>Mengetahui,</div>
                                 <div>Kepala Sekolah,</div>
-                                <div className="h-[18mm]" />
+                                <div className="rp-ttd-space" />
                                 <div className="font-bold underline">{namaKepsek}</div>
                                 {hasValidNip(nipKepsek) && (
                                   <div className="text-[8.5pt] tabular-nums">
