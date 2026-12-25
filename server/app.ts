@@ -2820,6 +2820,18 @@ export function createApiApp(): express.Express {
     if (typeof req.body?.aktif === 'boolean') {
       updates.aktif = req.body.aktif;
     }
+    if (typeof req.body?.program_aktif === 'boolean') {
+      updates.program_aktif = req.body.program_aktif;
+    }
+    if (typeof req.body?.program_utama_aktif === 'boolean') {
+      updates.program_utama_aktif = req.body.program_utama_aktif;
+    }
+    if (typeof req.body?.program_kanvas_aktif === 'boolean') {
+      updates.program_kanvas_aktif = req.body.program_kanvas_aktif;
+    }
+    if (typeof req.body?.ekskul_aktif === 'boolean') {
+      updates.ekskul_aktif = req.body.ekskul_aktif;
+    }
     const kelas = await dbUpdateKelas(req.params.id, updates);
     res.json({kelas});
   });
@@ -6136,6 +6148,7 @@ export function createApiApp(): express.Express {
       pengaturan,
       allKelas,
       pkBundle,
+      levelBankBundle,
       activeMapels,
       mentorBundle,
       ekskulBundle,
@@ -6145,6 +6158,7 @@ export function createApiApp(): express.Express {
       dbGetPengaturan(),
       dbListKelas(true),
       dbListProgramKelas(true),
+      dbListProgramLevelDeskripsi(),
       dbListMapel(true),
       dbListMentorKanvas(),
       dbListEkskul(true),
@@ -6227,6 +6241,7 @@ export function createApiApp(): express.Express {
         profil_lulusan: [],
         program_unggulan: [],
         program_kelas: pkBundle.rows,
+        program_level_deskripsi: levelBankBundle.rows,
         program_konversi_source: null,
         kanvas_mentors_by_kelas: kanvasMentorsByKelas,
         ekskul_pembina_by_nama: ekskulPembinaByNama,
@@ -6295,6 +6310,7 @@ export function createApiApp(): express.Express {
       profil_lulusan: raporBundle.profil_lulusan,
       program_unggulan: raporBundle.program_unggulan,
       program_kelas: pkBundle.rows,
+      program_level_deskripsi: levelBankBundle.rows,
       program_konversi_source: programKonversiSource,
       kanvas_mentors_by_kelas: kanvasMentorsByKelas,
       ekskul_pembina_by_nama: ekskulPembinaByNama,
@@ -6553,9 +6569,10 @@ export function createApiApp(): express.Express {
 
     let programPayload:
       | {
-          utama: {
+          utama?: {
             program: 'Kitab Kuning' | 'Tahfizh';
             kelas_program: string;
+            level_program?: string;
             predikat: string;
             keterangan: string;
           } | null;
@@ -6576,12 +6593,16 @@ export function createApiApp(): express.Express {
       const rawUtama = rawProg.utama as Record<string, unknown> | null | undefined;
       const rawKanvas = rawProg.kanvas as Record<string, unknown> | null | undefined;
 
-      let utama: {
-        program: 'Kitab Kuning' | 'Tahfizh';
-        kelas_program: string;
-        predikat: string;
-        keterangan: string;
-      } | null = null;
+      let utama:
+        | {
+            program: 'Kitab Kuning' | 'Tahfizh';
+            kelas_program: string;
+            level_program?: string;
+            predikat: string;
+            keterangan: string;
+          }
+        | null
+        | undefined = Object.prototype.hasOwnProperty.call(rawProg, 'utama') ? null : undefined;
 
       let lockedUtamaPredikat: string | null = null;
       const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
@@ -6623,22 +6644,28 @@ export function createApiApp(): express.Express {
           });
           return;
         }
+        const hasUtamaLevel = Object.prototype.hasOwnProperty.call(rawUtama, 'level_program');
         utama = {
           program: progName,
           kelas_program: utamaKelas,
+          ...(hasUtamaLevel
+            ? {level_program: String(rawUtama.level_program ?? '').trim().slice(0, 80)}
+            : {}),
           predikat: effectiveUtamaPred,
           keterangan: utamaKet,
         };
       }
 
-      const kanvas =
-        rawKanvas && typeof rawKanvas === 'object'
+      const hasKanvasKey = Object.prototype.hasOwnProperty.call(rawProg, 'kanvas');
+      const kanvas = hasKanvasKey
+        ? rawKanvas && typeof rawKanvas === 'object'
           ? {
               kelas_program: String(rawKanvas.kelas_program ?? '').trim().slice(0, 80),
               predikat: String(rawKanvas.predikat ?? '').trim().slice(0, 80),
               keterangan: String(rawKanvas.keterangan ?? '').trim().slice(0, 500),
             }
-          : null;
+          : null
+        : undefined;
 
       if (kanvas && (kanvas.kelas_program.length > 0 || kanvas.predikat.length > 0) && kanvas.keterangan.length === 0) {
         res.status(400).json({error: 'Keterangan capaian program KANVAS wajib diisi.'});

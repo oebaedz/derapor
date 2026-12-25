@@ -1170,6 +1170,23 @@ export function RaporPrintSheets({
         const tglDiterima = formatTanggalIndo(s.diterima_tanggal) || '........................';
         const keputusanText = (sCatatan?.keputusan_naik || '').trim();
         const showKeputusanBox = semester === 'Genap' || Boolean(keputusanText);
+        const activeKelasMeta = raporData.accessible_kelas.find((k) => k.nama === s.kelas);
+        const showProgramUtama =
+          (activeKelasMeta?.program_utama_aktif ?? (activeKelasMeta?.program_aktif !== false)) !==
+          false;
+        const showProgramKanvas =
+          (activeKelasMeta?.program_kanvas_aktif ?? (activeKelasMeta?.program_aktif !== false)) !==
+          false;
+        const showProgramSection = showProgramUtama || showProgramKanvas;
+        const showEkskulSection = activeKelasMeta?.ekskul_aktif !== false;
+        let nextSecIdx = 2; // 0 = A (Nilai), 1 = B (Profil)
+        const nextSecLetter = () => `${String.fromCharCode(65 + nextSecIdx++)}.`;
+        const programLetter = showProgramSection ? nextSecLetter() : '';
+        const ekskulLetter = showEkskulSection ? nextSecLetter() : '';
+        const absensiLetter = nextSecLetter();
+        const catatanLetter = nextSecLetter();
+        const keputusanLetter = showKeputusanBox ? nextSecLetter() : '';
+        const tanggapanLetter = nextSecLetter();
 
         return (
           <Fragment key={s.id}>
@@ -1590,10 +1607,11 @@ export function RaporPrintSheets({
                           </table>
                         </div>
 
-                        {/* C. Program Unggulan */}
+                        {/* Program Unggulan (conditional per rombel) */}
+                        {showProgramSection && (
                         <div className="rapor-avoid-break mb-4">
                           <div className="rp-section-title font-bold mb-1.5">
-                            C. Program Unggulan
+                            {programLetter} Program Unggulan
                           </div>
                           <table className="rp-table w-full border-collapse border border-black text-black">
                             <thead>
@@ -1616,48 +1634,61 @@ export function RaporPrintSheets({
                               </tr>
                             </thead>
                             <tbody>
-                              <tr className="align-middle">
-                                <td className="border border-black py-1.5 px-1.5 text-center tabular-nums">
-                                  1
-                                </td>
-                                <td className="border border-black py-1.5 px-2 font-medium">
-                                  {sProg?.utama?.program || '-'}
-                                </td>
-                                <td className="border border-black py-1.5 px-2 text-center">
-                                  {sProg?.utama?.kelas_program || '-'}
-                                </td>
-                                <td className="border border-black py-1.5 px-2 text-center font-medium">
-                                  {utamaPredikat || '-'}
-                                </td>
-                                <td className="border border-black py-1.5 px-2 leading-snug whitespace-pre-line align-top">
-                                  {utamaKeterangan || '-'}
-                                </td>
-                              </tr>
-                              <tr className="align-middle">
-                                <td className="border border-black py-1.5 px-1.5 text-center tabular-nums">
-                                  2
-                                </td>
-                                <td className="border border-black py-1.5 px-2 font-medium">
-                                  KANVAS
-                                </td>
-                                <td className="border border-black py-1.5 px-2 text-center">
-                                  {sProg?.kanvas?.kelas_program || '-'}
-                                </td>
-                                <td className="border border-black py-1.5 px-2 text-center font-medium">
-                                  {sProg?.kanvas?.predikat || '-'}
-                                </td>
-                                <td className="border border-black py-1.5 px-2 leading-snug whitespace-pre-line align-top">
-                                  {sProg?.kanvas?.keterangan || '-'}
-                                </td>
-                              </tr>
+                              {(() => {
+                                let progRowNo = 1;
+                                return (
+                                  <>
+                                    {showProgramUtama && (
+                                      <tr className="align-middle">
+                                        <td className="border border-black py-1.5 px-1.5 text-center tabular-nums">
+                                          {progRowNo++}
+                                        </td>
+                                        <td className="border border-black py-1.5 px-2 font-medium">
+                                          {sProg?.utama?.program || '-'}
+                                        </td>
+                                        <td className="border border-black py-1.5 px-2 text-center">
+                                          {sProg?.utama?.kelas_program || '-'}
+                                        </td>
+                                        <td className="border border-black py-1.5 px-2 text-center font-medium">
+                                          {utamaPredikat || '-'}
+                                        </td>
+                                        <td className="border border-black py-1.5 px-2 leading-snug whitespace-pre-line align-top">
+                                          {utamaKeterangan || '-'}
+                                        </td>
+                                      </tr>
+                                    )}
+                                    {showProgramKanvas && (
+                                      <tr className="align-middle">
+                                        <td className="border border-black py-1.5 px-1.5 text-center tabular-nums">
+                                          {progRowNo++}
+                                        </td>
+                                        <td className="border border-black py-1.5 px-2 font-medium">
+                                          KANVAS
+                                        </td>
+                                        <td className="border border-black py-1.5 px-2 text-center">
+                                          {sProg?.kanvas?.kelas_program || '-'}
+                                        </td>
+                                        <td className="border border-black py-1.5 px-2 text-center font-medium">
+                                          {sProg?.kanvas?.predikat || '-'}
+                                        </td>
+                                        <td className="border border-black py-1.5 px-2 leading-snug whitespace-pre-line align-top">
+                                          {sProg?.kanvas?.keterangan || '-'}
+                                        </td>
+                                      </tr>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </tbody>
                           </table>
                         </div>
+                        )}
 
-                        {/* D. Ekstrakurikuler */}
+                        {/* Ekstrakurikuler (conditional per rombel) */}
+                        {showEkskulSection && (
                         <div className="rapor-avoid-break mb-4">
                           <div className="rp-section-title font-bold mb-1.5">
-                            D. Ekstrakurikuler
+                            {ekskulLetter} Ekstrakurikuler
                           </div>
                           <table className="rp-table w-full border-collapse border border-black text-black">
                             <thead>
@@ -1707,14 +1738,15 @@ export function RaporPrintSheets({
                             </tbody>
                           </table>
                         </div>
+                        )}
 
-                        {/* E–H & Blok Tanda Tangan dijaga bersama agar tanda tangan tidak yatim */}
+                        {/* Ketidakhadiran–Tanggapan & Blok Tanda Tangan dijaga bersama agar tanda tangan tidak yatim */}
                         <div className="rapor-avoid-break">
-                          {/* E. Ketidakhadiran & F. Catatan Wali Kelas */}
+                          {/* Ketidakhadiran & Catatan Wali Kelas */}
                           <div className="grid grid-cols-12 gap-4 items-stretch mb-4">
                             <div className="col-span-5 flex flex-col">
                               <div className="rp-section-title font-bold mb-1.5">
-                                E. Ketidakhadiran
+                                {absensiLetter} Ketidakhadiran
                               </div>
                               <table className="rp-table w-full border-collapse border border-black text-black flex-1">
                                 <tbody>
@@ -1744,7 +1776,7 @@ export function RaporPrintSheets({
 
                             <div className="col-span-7 flex flex-col">
                               <div className="rp-section-title font-bold mb-1.5">
-                                F. Catatan Wali Kelas
+                                {catatanLetter} Catatan Wali Kelas
                               </div>
                               <div className="rp-table flex-1 border border-black p-2.5 whitespace-pre-line min-h-[78px]">
                                 {(sCatatan?.catatan_wali || '').trim() || '-'}
@@ -1752,11 +1784,11 @@ export function RaporPrintSheets({
                             </div>
                           </div>
 
-                          {/* G. Keputusan Kenaikan Kelas / Kelulusan (Semester Genap) */}
+                          {/* Keputusan Kenaikan Kelas / Kelulusan (Semester Genap) */}
                           {showKeputusanBox && (
                             <div className="mb-4">
                               <div className="rp-section-title font-bold mb-1.5">
-                                G. Keputusan Kenaikan Kelas / Kelulusan
+                                {keputusanLetter} Keputusan Kenaikan Kelas / Kelulusan
                               </div>
                               <div className="rp-table border border-black px-3 py-2">
                                 Berdasarkan pencapaian seluruh kompetensi peserta didik pada
@@ -1773,7 +1805,7 @@ export function RaporPrintSheets({
                           {/* Tanggapan Orang Tua / Wali */}
                           <div className="mb-4">
                             <div className="rp-section-title font-bold mb-1.5">
-                              {showKeputusanBox ? 'H.' : 'G.'} Tanggapan Orang Tua / Wali
+                              {tanggapanLetter} Tanggapan Orang Tua / Wali
                             </div>
                             <div className="rp-tanggapan-box rp-table w-full border border-black p-2.5" />
                           </div>

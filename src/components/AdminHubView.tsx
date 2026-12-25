@@ -1160,6 +1160,50 @@ export function AdminHubView({
     }
   };
 
+  const handleToggleKelasFitur = async (
+    item: KelasItem,
+    field: 'program_utama_aktif' | 'program_kanvas_aktif' | 'ekskul_aktif',
+    nextVal: boolean
+  ) => {
+    if (readOnly) return;
+    const prevList = kelasList;
+    const currentUtama = (item.program_utama_aktif ?? (item.program_aktif !== false)) !== false;
+    const currentKanvas = (item.program_kanvas_aktif ?? (item.program_aktif !== false)) !== false;
+    const patch: Partial<KelasItem> =
+      field === 'ekskul_aktif'
+        ? {ekskul_aktif: nextVal}
+        : field === 'program_utama_aktif'
+          ? {program_utama_aktif: nextVal, program_aktif: nextVal || currentKanvas}
+          : {program_kanvas_aktif: nextVal, program_aktif: currentUtama || nextVal};
+
+    setKelasList((curr) =>
+      curr.map((k) => (k.id === item.id ? {...k, ...patch} : k))
+    );
+    try {
+      const res = await apiFetch<{kelas: KelasItem}>(`/api/admin/kelas/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      setKelasList((curr) => curr.map((k) => (k.id === item.id ? res.kelas : k)));
+      const label =
+        field === 'program_utama_aktif'
+          ? 'Program Utama (Kitab Kuning/Tahfizh)'
+          : field === 'program_kanvas_aktif'
+            ? 'Program KANVAS'
+            : 'Ekstrakurikuler';
+      toast.success(
+        `${label} Kelas ${item.nama} ${nextVal ? 'diaktifkan' : 'dinonaktifkan'}.`
+      );
+    } catch (err) {
+      setKelasList(prevList);
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengubah pengaturan fitur rapor kelas.'
+      );
+    }
+  };
+
   // Mapel CRUD handlers
   const handleAddMapel = async (e: FormEvent) => {
     e.preventDefault();
@@ -3622,6 +3666,9 @@ export function AdminHubView({
                 </button>
               )}
             </div>
+            <p className="text-[11px] text-slate-500 leading-snug">
+              Atur <strong>Program Unggulan</strong> &amp; <strong>Ekstrakurikuler</strong> per rombel (cocok untuk sekolah cabang). Jika dimatikan, tab isian, indikator siap cetak, dan penomoran rapor A4 menyesuaikan otomatis.
+            </p>
 
             {!readOnly && (
               <form onSubmit={handleAddKelas} className="flex items-center gap-2">
@@ -3672,7 +3719,7 @@ export function AdminHubView({
                         setDragKelasId(null);
                         setDragOverKelasId(null);
                       }}
-                      className={`px-3.5 py-2 flex items-center justify-between gap-2 text-xs sm:text-sm transition-colors ${
+                      className={`px-3.5 py-2.5 flex flex-col gap-2 text-xs sm:text-sm transition-colors ${
                         dragKelasId === k.id
                           ? 'opacity-50 bg-slate-50'
                           : isDragTarget
@@ -3680,6 +3727,7 @@ export function AdminHubView({
                             : 'bg-white'
                       }`}
                     >
+                      <div className="flex items-center justify-between gap-2">
                       {isEditing ? (
                         <div className="flex-1 flex flex-wrap items-center gap-1.5">
                           <input
@@ -3787,6 +3835,93 @@ export function AdminHubView({
                             </div>
                           )}
                         </>
+                      )}
+                      </div>
+
+                      {!isEditing && (
+                        <div className="flex flex-wrap items-center gap-1.5 pl-0 sm:pl-6 text-[11px]">
+                          <span className="text-slate-400 font-medium mr-0.5">Rapor:</span>
+                          {(() => {
+                            const utamaOn =
+                              (k.program_utama_aktif ?? (k.program_aktif !== false)) !== false;
+                            const kanvasOn =
+                              (k.program_kanvas_aktif ?? (k.program_aktif !== false)) !== false;
+                            const eksOn = k.ekskul_aktif !== false;
+                            return (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={readOnly}
+                                  aria-pressed={utamaOn}
+                                  onClick={() =>
+                                    void handleToggleKelasFitur(k, 'program_utama_aktif', !utamaOn)
+                                  }
+                                  title={
+                                    utamaOn
+                                      ? 'Baris 1: Kitab Kuning / Tahfizh — klik untuk menonaktifkan di kelas ini'
+                                      : 'Baris 1: Kitab Kuning / Tahfizh — klik untuk mengaktifkan di kelas ini'
+                                  }
+                                  className={`min-h-[26px] px-2 rounded-md border inline-flex items-center gap-1 font-semibold transition-colors ${
+                                    readOnly ? 'cursor-default' : 'cursor-pointer'
+                                  } ${
+                                    utamaOn
+                                      ? 'bg-teal-50 border-teal-200 text-teal-800 hover:bg-teal-100'
+                                      : 'bg-slate-50 border-slate-200 text-slate-400 line-through hover:text-slate-600'
+                                  }`}
+                                >
+                                  {utamaOn && <Check className="w-3 h-3 shrink-0" />}
+                                  <span>Utama</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={readOnly}
+                                  aria-pressed={kanvasOn}
+                                  onClick={() =>
+                                    void handleToggleKelasFitur(k, 'program_kanvas_aktif', !kanvasOn)
+                                  }
+                                  title={
+                                    kanvasOn
+                                      ? 'Baris 2: KANVAS — klik untuk menonaktifkan di kelas ini'
+                                      : 'Baris 2: KANVAS — klik untuk mengaktifkan di kelas ini'
+                                  }
+                                  className={`min-h-[26px] px-2 rounded-md border inline-flex items-center gap-1 font-semibold transition-colors ${
+                                    readOnly ? 'cursor-default' : 'cursor-pointer'
+                                  } ${
+                                    kanvasOn
+                                      ? 'bg-teal-50 border-teal-200 text-teal-800 hover:bg-teal-100'
+                                      : 'bg-slate-50 border-slate-200 text-slate-400 line-through hover:text-slate-600'
+                                  }`}
+                                >
+                                  {kanvasOn && <Check className="w-3 h-3 shrink-0" />}
+                                  <span>KANVAS</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={readOnly}
+                                  aria-pressed={eksOn}
+                                  onClick={() =>
+                                    void handleToggleKelasFitur(k, 'ekskul_aktif', !eksOn)
+                                  }
+                                  title={
+                                    eksOn
+                                      ? 'Klik untuk menonaktifkan Ekstrakurikuler di kelas ini'
+                                      : 'Klik untuk mengaktifkan Ekstrakurikuler di kelas ini'
+                                  }
+                                  className={`min-h-[26px] px-2 rounded-md border inline-flex items-center gap-1 font-semibold transition-colors ${
+                                    readOnly ? 'cursor-default' : 'cursor-pointer'
+                                  } ${
+                                    eksOn
+                                      ? 'bg-teal-50 border-teal-200 text-teal-800 hover:bg-teal-100'
+                                      : 'bg-slate-50 border-slate-200 text-slate-400 line-through hover:text-slate-600'
+                                  }`}
+                                >
+                                  {eksOn && <Check className="w-3 h-3 shrink-0" />}
+                                  <span>Ekskul</span>
+                                </button>
+                              </>
+                            );
+                          })()}
+                        </div>
                       )}
                     </div>
                   );

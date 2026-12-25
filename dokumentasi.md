@@ -453,7 +453,7 @@ Pada **Admin → Setting & Profil Sekolah**:
 #### Tabel & View Utama (`supabase/schema.sql`)
 | Objek DB | Jenis | Fungsi |
 | :--- | :---: | :--- |
-| `smf_kelas` | Tabel | Master kelas (`nama`, `urutan`, `aktif`). |
+| `smf_kelas` | Tabel | Master rombel/kelas (`nama`, `urutan`, `aktif`, `program_aktif`, `program_utama_aktif`, `program_kanvas_aktif`, `ekskul_aktif` per rombel untuk sekolah cabang). |
 | `smf_mapel` | Tabel | Master mapel (`nama`, `nama_rapor`, `tanggal_ujian`, `deadline_rt_rph`, `urutan`, `kkm`, `hanya_sas`, `kelompok`, `aktif`). |
 | `smf_profiles` | Tabel | Akun pengguna (`role`, `nip`, `kelas_wali`, `nomor_wa`, `pin_hash`, `gagal_login`, `terkunci`, `aktif`, `akses_override`). |
 | `smf_siswa` | Tabel | Data siswa & identitas lengkap Halaman 1 rapor (`aktif` untuk arsip lunak). |
@@ -502,6 +502,7 @@ Pada **Admin → Setting & Profil Sekolah**:
 19. `20261221_katrol_mode_non_remidi.sql` — kolom `katrol_hanya_non_remidi` pada `smf_pengaturan` dan `mode_non_remidi` pada `smf_katrol_nilai`.
 20. `20261223_p2at_level_deskripsi.sql` — tabel `smf_program_level_deskripsi`, kolom `level_program` pada `smf_rapor_program`, dan kolom `template_deskripsi_p2at` pada `smf_pengaturan`.
 21. `20261224_rapor_print_config.sql` — kolom `rapor_print_config` (JSONB) pada `smf_pengaturan` untuk menyimpan pengaturan tampilan cetak rapor A4.
+22. `20261224_kelas_program_ekskul_aktif.sql` — kolom `program_aktif`, `program_utama_aktif`, `program_kanvas_aktif` & `ekskul_aktif` (boolean, default `true`) pada `smf_kelas` untuk mengaktifkan/menonaktifkan Program Utama (Kitab Kuning/Tahfizh), KANVAS, dan Ekstrakurikuler per rombel.
 
 ---
 

@@ -67,6 +67,10 @@ export interface KelasItem {
   nama: string;
   urutan: number;
   aktif: boolean;
+  program_aktif?: boolean;
+  program_utama_aktif?: boolean;
+  program_kanvas_aktif?: boolean;
+  ekskul_aktif?: boolean;
 }
 
 export type MapelKelompok = 'umum' | 'mulok';
@@ -682,6 +686,7 @@ export interface RaporKelasResponse {
   profil_lulusan: RaporProfilLulusanItem[];
   program_unggulan: RaporProgramItem[];
   program_kelas: ProgramKelasItem[];
+  program_level_deskripsi?: ProgramLevelDeskripsiItem[];
   program_konversi_source?: {
     mapel_id: string;
     mapel_nama: string;

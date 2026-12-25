@@ -33,6 +33,7 @@ import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 
 import {apiFetch, apiFetchCached, getApiCache} from '../lib/api';
 import {formatTanggalIndo, toDateInputValue} from '../lib/dateFormat';
 import {checkEydText, getEffectiveEydConfig} from '../lib/eydChecker';
+import {composeP2atDeskripsi} from '../lib/p2atDeskripsi';
 import {hasPermission} from '../lib/permissions';
 import {
   computeLabelMapPerPage,
@@ -166,6 +167,7 @@ interface StudentDraft {
   profil: ProfilFormRow[];
   utamaProgram: '' | 'Kitab Kuning' | 'Tahfizh';
   utamaKelas: string;
+  utamaLevel: string;
   utamaPredikat: string;
   utamaKeterangan: string;
   kanvasKelas: string;
@@ -235,6 +237,7 @@ function buildStudentDraft(
         ? utama.program
         : '',
     utamaKelas: utama?.kelas_program || '',
+    utamaLevel: utama?.level_program || '',
     utamaPredikat: utama?.predikat || '',
     utamaKeterangan: utama?.keterangan || '',
     kanvasKelas: kanvas?.kelas_program || '',
@@ -402,6 +405,27 @@ export function RaporWaliView({
   const hasMonitoringAll =
     user.role === 'admin' || hasPermission(user, effectivePengaturan, 'monitoring.kelengkapan_all');
   const activeKelasName = data?.kelas || selectedKelas || user.kelas_wali || '';
+  const activeKelasMeta = useMemo(
+    () => data?.accessible_kelas.find((k) => k.nama === activeKelasName),
+    [data?.accessible_kelas, activeKelasName]
+  );
+  const isProgramUtamaAktif =
+    (activeKelasMeta?.program_utama_aktif ?? (activeKelasMeta?.program_aktif !== false)) !== false;
+  const isProgramKanvasAktif =
+    (activeKelasMeta?.program_kanvas_aktif ?? (activeKelasMeta?.program_aktif !== false)) !== false;
+  const isProgramAktif = isProgramUtamaAktif || isProgramKanvasAktif;
+  const isEkskulAktif = activeKelasMeta?.ekskul_aktif !== false;
+  const showProgramEkskulTab = isProgramAktif || isEkskulAktif;
+  const programEkskulTabLabel =
+    isProgramAktif && isEkskulAktif
+      ? 'Program & Ekskul'
+      : isProgramUtamaAktif && isProgramKanvasAktif
+        ? 'Program Unggulan'
+        : isProgramUtamaAktif
+          ? 'Program Utama'
+          : isProgramKanvasAktif
+            ? 'Program KANVAS'
+            : 'Ekstrakurikuler';
   const canIsiRapor =
     hasPermission(user, effectivePengaturan, 'rapor.isi_non_mapel') &&
     (hasMonitoringAll || (Boolean(user.kelas_wali) && user.kelas_wali === activeKelasName));
@@ -415,10 +439,12 @@ export function RaporWaliView({
   const canAccessActiveKelas =
     hasMonitoringAll || (Boolean(user.kelas_wali) && user.kelas_wali === activeKelasName);
   const canEditProgramWali =
+    isProgramAktif &&
     hasPermission(user, effectivePengaturan, 'rapor.edit_program_wali') &&
     canAccessActiveKelas &&
     !isStatusLocked;
   const canEditEkskulWali =
+    isEkskulAktif &&
     hasPermission(user, effectivePengaturan, 'rapor.edit_ekskul_wali') &&
     canAccessActiveKelas &&
     !isStatusLocked;
@@ -433,6 +459,12 @@ export function RaporWaliView({
       : canEditEkskulWali
         ? 'Simpan Ekskul'
         : 'Simpan Program';
+
+  useEffect(() => {
+    if (!showProgramEkskulTab && subTab === 'program_ekskul') {
+      setSubTab('profil');
+    }
+  }, [showProgramEkskulTab, subTab]);
 
   const handleChangePrintConfig = useCallback((next: RaporPrintConfig) => {
     const normalized = normalizeRaporPrintConfig(next);
@@ -749,13 +781,13 @@ export function RaporWaliView({
       );
       map.set(s.id, {
         profilCount: profilCountBySiswa.get(s.id) || 0,
-        hasProgram: hasUtamaOk && hasKanvasOk,
+        hasProgram: (!isProgramUtamaAktif || hasUtamaOk) && (!isProgramKanvasAktif || hasKanvasOk),
         ekskulCount: ekskulCountBySiswa.get(s.id) || 0,
         hasCatatan: catatanSet.has(s.id),
       });
     }
     return map;
-  }, [data]);
+  }, [data, isProgramUtamaAktif, isProgramKanvasAktif]);
 
   const classSummary = useMemo(() => {
     let profilComplete = 0;
@@ -827,13 +859,13 @@ export function RaporWaliView({
         isIdentityComplete(s) &&
           p &&
           p.profilCount === 8 &&
-          p.hasProgram &&
+          (!isProgramAktif || p.hasProgram) &&
           p.hasCatatan &&
           nilaiOk &&
           capaianOk
       );
     },
-    [studentProgressMap, academicProgressInfo]
+    [studentProgressMap, academicProgressInfo, isProgramAktif]
   );
 
   const readyToPrintCount = useMemo(
@@ -857,12 +889,14 @@ export function RaporWaliView({
         const complete =
           subTab === 'profil'
             ? Boolean(p && p.profilCount === 8)
-            : Boolean(p && p.hasProgram);
+            : isProgramAktif
+              ? Boolean(p && p.hasProgram)
+              : Boolean(p && p.ekskulCount > 0);
         if (complete) return false;
       }
       return true;
     });
-  }, [students, sidebarSearch, sidebarFilter, studentProgressMap, subTab]);
+  }, [students, sidebarSearch, sidebarFilter, studentProgressMap, subTab, isProgramAktif]);
 
   const catatanEydActive = useMemo(
     () => getEffectiveEydConfig(effectivePengaturan?.eyd_config, 'catatan_wali').aktif,
@@ -1107,27 +1141,31 @@ export function RaporWaliView({
     }
 
     if (subTab === 'program_ekskul' && canEditProgramWali) {
-      if (
-        !draft.utamaProgram &&
-        (draft.utamaKelas.trim() || draft.utamaPredikat.trim() || draft.utamaKeterangan.trim())
-      ) {
-        toast.error('Pilih Program Utama (Kitab Kuning atau Tahfizh) pada Baris 1 terlebih dahulu.');
-        return false;
+      if (isProgramUtamaAktif) {
+        if (
+          !draft.utamaProgram &&
+          (draft.utamaKelas.trim() || draft.utamaPredikat.trim() || draft.utamaKeterangan.trim())
+        ) {
+          toast.error('Pilih Program Utama (Kitab Kuning atau Tahfizh) terlebih dahulu.');
+          return false;
+        }
+        const konversiPred =
+          data?.program_konversi_source
+            ? data.program_konversi_source.by_siswa[currentStudent.id]?.predikat || ''
+            : draft.utamaPredikat;
+        if (draft.utamaProgram && (draft.utamaKelas.trim() || konversiPred.trim()) && !draft.utamaKeterangan.trim()) {
+          toast.error(`Keterangan capaian Program Utama (${draft.utamaProgram}) wajib diisi.`);
+          return false;
+        }
       }
-      const konversiPred =
-        data?.program_konversi_source
-          ? data.program_konversi_source.by_siswa[currentStudent.id]?.predikat || ''
-          : draft.utamaPredikat;
-      if (draft.utamaProgram && (draft.utamaKelas.trim() || konversiPred.trim()) && !draft.utamaKeterangan.trim()) {
-        toast.error(`Keterangan capaian Program Utama (${draft.utamaProgram}) wajib diisi.`);
-        return false;
-      }
-      if (
-        (draft.kanvasKelas.trim() || draft.kanvasPredikat.trim()) &&
-        !draft.kanvasKeterangan.trim()
-      ) {
-        toast.error('Keterangan capaian program KANVAS wajib diisi.');
-        return false;
+      if (isProgramKanvasAktif) {
+        if (
+          (draft.kanvasKelas.trim() || draft.kanvasPredikat.trim()) &&
+          !draft.kanvasKeterangan.trim()
+        ) {
+          toast.error('Keterangan capaian program KANVAS wajib diisi.');
+          return false;
+        }
       }
     }
 
@@ -1163,27 +1201,36 @@ export function RaporWaliView({
               ...(canEditProgramWali
                 ? {
                     program_unggulan: {
-                      utama: draft.utamaProgram
+                      ...(isProgramUtamaAktif
                         ? {
-                            program: draft.utamaProgram,
-                            kelas_program: draft.utamaKelas,
-                            predikat:
-                              konversiLockedPredikat !== null
-                                ? konversiLockedPredikat
-                                : draft.utamaPredikat,
-                            keterangan: draft.utamaKeterangan,
+                            utama: draft.utamaProgram
+                              ? {
+                                  program: draft.utamaProgram,
+                                  kelas_program: draft.utamaKelas,
+                                  level_program: draft.utamaLevel,
+                                  predikat:
+                                    konversiLockedPredikat !== null
+                                      ? konversiLockedPredikat
+                                      : draft.utamaPredikat,
+                                  keterangan: draft.utamaKeterangan,
+                                }
+                              : null,
                           }
-                        : null,
-                      kanvas:
-                        draft.kanvasKelas.trim() ||
-                        draft.kanvasPredikat.trim() ||
-                        draft.kanvasKeterangan.trim()
-                          ? {
-                              kelas_program: draft.kanvasKelas,
-                              predikat: draft.kanvasPredikat,
-                              keterangan: draft.kanvasKeterangan,
-                            }
-                          : null,
+                        : {}),
+                      ...(isProgramKanvasAktif
+                        ? {
+                            kanvas:
+                              draft.kanvasKelas.trim() ||
+                              draft.kanvasPredikat.trim() ||
+                              draft.kanvasKeterangan.trim()
+                                ? {
+                                    kelas_program: draft.kanvasKelas,
+                                    predikat: draft.kanvasPredikat,
+                                    keterangan: draft.kanvasKeterangan,
+                                  }
+                                : null,
+                          }
+                        : {}),
                     },
                   }
                 : {}),
@@ -1611,6 +1658,46 @@ export function RaporWaliView({
   const currentKonversiInfo =
     konversiSource && currentStudent ? konversiSource.by_siswa[currentStudent.id] || null : null;
   const isKanvasLockedByMentor = isProgramReadOnly;
+  const levelBankRows = data.program_level_deskripsi || [];
+  const normKelasKey = draft.utamaKelas.trim().toLowerCase();
+  const activeUtamaLevelRows = normKelasKey
+    ? levelBankRows.filter((b) => b.kelas_program.trim().toLowerCase() === normKelasKey)
+    : [];
+  const effectiveUtamaPredikat = konversiSource
+    ? (currentKonversiInfo?.predikat || '').trim()
+    : draft.utamaPredikat.trim();
+  const findLevelBankRow = (kelasNama: string, levelNama: string) => {
+    const kKey = kelasNama.trim().toLowerCase();
+    const lKey = levelNama.trim().toLowerCase();
+    if (!kKey || !lKey) return null;
+    return (
+      levelBankRows.find(
+        (b) =>
+          b.kelas_program.trim().toLowerCase() === kKey &&
+          b.level.trim().toLowerCase() === lKey
+      ) || null
+    );
+  };
+  const composeFromBankRow = (
+    kelasNama: string,
+    levelNama: string,
+    predikatVal: string
+  ): string => {
+    const row = findLevelBankRow(kelasNama, levelNama);
+    if (!row?.deskripsi_mentah || !predikatVal.trim()) return '';
+    return composeP2atDeskripsi({
+      rawDeskripsi: row.deskripsi_mentah,
+      predikat: predikatVal,
+      level: row.level,
+      kelasProgram: row.kelas_program,
+      templates: effectivePengaturan?.template_deskripsi_p2at,
+    });
+  };
+  const composedUtamaFromBank = composeFromBankRow(
+    draft.utamaKelas,
+    draft.utamaLevel,
+    effectiveUtamaPredikat
+  );
 
   const hasAnySectionChecked =
     docMode !== 'rapor' || printSections.cover || printSections.identitas || printSections.rapor;
@@ -1664,16 +1751,20 @@ export function RaporWaliView({
               >
                 Profil 8/8: {classSummary.profilComplete}/{classSummary.total}
               </span>
-              <span aria-hidden="true">·</span>
-              <span
-                className={
-                  classSummary.total > 0 && classSummary.programCount === classSummary.total
-                    ? 'font-semibold text-emerald-700'
-                    : 'font-medium text-amber-700'
-                }
-              >
-                Program: {classSummary.programCount}/{classSummary.total}
-              </span>
+              {isProgramAktif && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={
+                      classSummary.total > 0 && classSummary.programCount === classSummary.total
+                        ? 'font-semibold text-emerald-700'
+                        : 'font-medium text-amber-700'
+                    }
+                  >
+                    Program: {classSummary.programCount}/{classSummary.total}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span
                 className={
@@ -1736,11 +1827,17 @@ export function RaporWaliView({
 
         {pageMode === 'isian' && (
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-            <div className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+            <div
+              className={`w-full sm:w-auto grid ${
+                showProgramEkskulTab ? 'grid-cols-3' : 'grid-cols-2'
+              } sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl`}
+            >
               {(
                 [
                   {id: 'profil', label: 'Dimensi Profil'},
-                  {id: 'program_ekskul', label: 'Program & Ekskul'},
+                  ...(showProgramEkskulTab
+                    ? ([{id: 'program_ekskul', label: programEkskulTabLabel}] as const)
+                    : []),
                   {id: 'absensi_catatan', label: 'Absensi & Catatan'},
                 ] as const
               ).map((t) => (
@@ -2603,8 +2700,12 @@ export function RaporWaliView({
                             </>
                           )}
                           <span>Profil {p?.profilCount ?? 0}/8</span>
-                          <span>·</span>
-                          <span>{p?.hasProgram ? 'Prog OK' : 'Prog —'}</span>
+                          {isProgramAktif && (
+                            <>
+                              <span>·</span>
+                              <span>{p?.hasProgram ? 'Prog OK' : 'Prog —'}</span>
+                            </>
+                          )}
                           <span>·</span>
                           <span>{isIdentityComplete(s) ? 'Id OK' : 'Id —'}</span>
                         </div>
@@ -2666,7 +2767,7 @@ export function RaporWaliView({
                     <th className="py-2.5 px-3 text-center">Nilai</th>
                     <th className="py-2.5 px-3 text-center">Capaian</th>
                     <th className="py-2.5 px-3 text-center">Profil</th>
-                    <th className="py-2.5 px-3 text-center">Program</th>
+                    {isProgramAktif && <th className="py-2.5 px-3 text-center">Program</th>}
                     <th className="py-2.5 px-3 text-center">Catatan</th>
                     <th className="py-2.5 px-3 text-center">Status</th>
                     <th className="py-2.5 px-4 text-right">Cetak A4</th>
@@ -2766,6 +2867,7 @@ export function RaporWaliView({
                             {p?.profilCount ?? 0}/8
                           </button>
                         </td>
+                        {isProgramAktif && (
                         <td className="py-2.5 px-3 text-center">
                           <button
                             type="button"
@@ -2778,6 +2880,7 @@ export function RaporWaliView({
                             {p?.hasProgram ? 'Lengkap' : 'Belum'}
                           </button>
                         </td>
+                        )}
                         <td className="py-2.5 px-3 text-center">
                           <button
                             type="button"
@@ -3460,7 +3563,9 @@ export function RaporWaliView({
                   const suffix =
                     subTab === 'profil'
                       ? `${p?.profilCount ?? 0}/8`
-                      : `${p?.hasProgram ? 'Prog OK' : 'Prog —'}`;
+                      : isProgramAktif
+                        ? `${p?.hasProgram ? 'Prog OK' : 'Prog —'}`
+                        : `Ekskul ${p?.ekskulCount ?? 0}`;
                   return (
                     <option key={s.id} value={s.id}>
                       {i + 1}. {s.nama} ({suffix})
@@ -3531,7 +3636,9 @@ export function RaporWaliView({
                   const complete =
                     subTab === 'profil'
                       ? Boolean(p && p.profilCount === 8)
-                      : Boolean(p && p.hasProgram);
+                      : isProgramAktif
+                        ? Boolean(p && p.hasProgram)
+                        : Boolean(p && p.ekskulCount > 0);
                   return (
                     <button
                       key={s.id}
@@ -3555,11 +3662,15 @@ export function RaporWaliView({
                             <span>Profil {p?.profilCount ?? 0}/8</span>
                           ) : (
                             <>
-                              <span>{p?.hasProgram ? 'Program OK' : 'Program —'}</span>
-                              <span aria-hidden="true" className="mx-1 text-slate-300">
-                                ·
-                              </span>
-                              <span>Ekskul {p?.ekskulCount ?? 0}</span>
+                              {isProgramAktif && (
+                                <span>{p?.hasProgram ? 'Program OK' : 'Program —'}</span>
+                              )}
+                              {isProgramAktif && isEkskulAktif && (
+                                <span aria-hidden="true" className="mx-1 text-slate-300">
+                                  ·
+                                </span>
+                              )}
+                              {isEkskulAktif && <span>Ekskul {p?.ekskulCount ?? 0}</span>}
                             </>
                           )}
                         </div>
@@ -3884,9 +3995,10 @@ export function RaporWaliView({
                   )}
                 </section>
               ) : (
-                /* SUB-TAB 2: PROGRAM UNGGULAN (2 BARIS WAJIB) & EKSTRAKURIKULER */
+                /* SUB-TAB 2: PROGRAM UNGGULAN & EKSTRAKURIKULER (conditional per rombel) */
                 <div className="space-y-4">
                   {/* PROGRAM UNGGULAN */}
+                  {isProgramAktif && (
                   <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
                     <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div>
@@ -3904,18 +4016,22 @@ export function RaporWaliView({
                         <p className="text-xs text-slate-500 mt-0.5">
                           {isProgramReadOnly
                             ? 'Diisi oleh guru/mentor program. Hak edit wali kelas diatur di Setting Role & Akses.'
-                            : 'Terdiri dari 2 baris utama yang wajib diisi: pilihan antara Kitab Kuning atau Tahfizh pada Baris 1, serta KANVAS pada Baris 2.'}
+                            : isProgramUtamaAktif && isProgramKanvasAktif
+                              ? 'Terdiri dari 2 baris utama yang wajib diisi: pilihan antara Kitab Kuning atau Tahfizh pada Baris 1, serta KANVAS pada Baris 2.'
+                              : isProgramUtamaAktif
+                                ? 'Program aktif untuk kelas ini: Program Utama (pilihan Kitab Kuning atau Tahfizh). KANVAS dinonaktifkan untuk rombel ini.'
+                                : 'Program aktif untuk kelas ini: Program KANVAS. Program Utama (Kitab Kuning / Tahfizh) dinonaktifkan untuk rombel ini.'}
                         </p>
                       </div>
                       {!isProgramReadOnly && (() => {
                         const eydCfg = effectivePengaturan?.eyd_config;
                         if (eydCfg?.aktif === false) return null;
                         const utamaRes =
-                          draft.utamaProgram && draft.utamaKeterangan.trim()
+                          isProgramUtamaAktif && draft.utamaProgram && draft.utamaKeterangan.trim()
                             ? checkEydText(draft.utamaKeterangan, eydCfg)
                             : null;
                         const kanvasRes =
-                          !isKanvasLockedByMentor && draft.kanvasKeterangan.trim()
+                          isProgramKanvasAktif && !isKanvasLockedByMentor && draft.kanvasKeterangan.trim()
                             ? checkEydText(draft.kanvasKeterangan, eydCfg)
                             : null;
                         const count =
@@ -3953,11 +4069,16 @@ export function RaporWaliView({
 
                     <div className="divide-y divide-slate-100">
                       {/* Baris 1: Utama (Kitab Kuning / Tahfizh — wajib pilih salah satu) */}
+                      {isProgramUtamaAktif && (
                       <div className="p-4 sm:px-5 space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                             <Award className="w-4 h-4 text-teal-700 shrink-0" />
-                            <span>Baris 1 · Program Utama (Kitab Kuning / Tahfizh)</span>
+                            <span>
+                              {isProgramKanvasAktif
+                                ? 'Baris 1 · Program Utama (Kitab Kuning / Tahfizh)'
+                                : 'Program Utama (Kitab Kuning / Tahfizh)'}
+                            </span>
                           </div>
 
                           <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-full sm:w-auto shrink-0">
@@ -3972,6 +4093,8 @@ export function RaporWaliView({
                                     utamaProgram: prog,
                                     utamaKelas:
                                       prev.utamaProgram !== prog ? '' : prev.utamaKelas,
+                                    utamaLevel:
+                                      prev.utamaProgram !== prog ? '' : prev.utamaLevel,
                                   }))
                                 }
                                 className={`min-h-[34px] sm:min-h-[32px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center justify-center cursor-pointer disabled:cursor-not-allowed ${
@@ -3988,13 +4111,13 @@ export function RaporWaliView({
 
                         {!draft.utamaProgram && (
                           <p className="text-xs text-slate-500">
-                            Pilih <strong>Kitab Kuning</strong> atau <strong>Tahfizh</strong> di atas untuk mengisi kelas dan capaian Baris 1.
+                            Pilih <strong>Kitab Kuning</strong> atau <strong>Tahfizh</strong> di atas untuk mengisi kelas, level, dan capaian Baris 1.
                           </p>
                         )}
 
                         {draft.utamaProgram && (
                           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-1">
-                            <div className="sm:col-span-6">
+                            <div className="sm:col-span-4">
                               <label className="block text-xs font-medium text-slate-600 mb-1">
                                 Kelas {draft.utamaProgram}
                               </label>
@@ -4002,9 +4125,23 @@ export function RaporWaliView({
                                 <select
                                   disabled={isProgramReadOnly}
                                   value={draft.utamaKelas}
-                                  onChange={(e) =>
-                                    updateDraft((prev) => ({...prev, utamaKelas: e.target.value}))
-                                  }
+                                  onChange={(e) => {
+                                    const nextKelas = e.target.value;
+                                    const nextKey = nextKelas.trim().toLowerCase();
+                                    const levelStillValid =
+                                      Boolean(draft.utamaLevel.trim()) &&
+                                      levelBankRows.some(
+                                        (b) =>
+                                          b.kelas_program.trim().toLowerCase() === nextKey &&
+                                          b.level.trim().toLowerCase() ===
+                                            draft.utamaLevel.trim().toLowerCase()
+                                      );
+                                    updateDraft((prev) => ({
+                                      ...prev,
+                                      utamaKelas: nextKelas,
+                                      utamaLevel: levelStillValid ? prev.utamaLevel : '',
+                                    }));
+                                  }}
                                   className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
                                 >
                                   <option value="">-- Pilih Kelas --</option>
@@ -4041,7 +4178,84 @@ export function RaporWaliView({
                               )}
                             </div>
 
-                            <div className="sm:col-span-6">
+                            <div className="sm:col-span-4">
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
+                                Level
+                              </label>
+                              {activeUtamaLevelRows.length > 0 ? (
+                                <select
+                                  disabled={isProgramReadOnly}
+                                  value={draft.utamaLevel}
+                                  onChange={(e) => {
+                                    const nextLevel = e.target.value;
+                                    const prevComposed = composedUtamaFromBank;
+                                    const nextComposed = composeFromBankRow(
+                                      draft.utamaKelas,
+                                      nextLevel,
+                                      effectiveUtamaPredikat
+                                    );
+                                    const shouldAutoFill =
+                                      Boolean(nextComposed) &&
+                                      (!draft.utamaKeterangan.trim() ||
+                                        draft.utamaKeterangan.trim() === prevComposed.trim());
+                                    if (shouldAutoFill && draft.utamaKeterangan.trim()) {
+                                      saveDescUndo(
+                                        'program:utama',
+                                        draft.utamaKeterangan,
+                                        'Urungkan isi otomatis'
+                                      );
+                                    }
+                                    updateDraft((prev) => ({
+                                      ...prev,
+                                      utamaLevel: nextLevel,
+                                      utamaKeterangan: shouldAutoFill
+                                        ? nextComposed
+                                        : prev.utamaKeterangan,
+                                    }));
+                                  }}
+                                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                                >
+                                  <option value="">-- Pilih Level --</option>
+                                  {draft.utamaLevel &&
+                                    !activeUtamaLevelRows.some(
+                                      (b) =>
+                                        b.level.trim().toLowerCase() ===
+                                        draft.utamaLevel.trim().toLowerCase()
+                                    ) && (
+                                      <option value={draft.utamaLevel}>{draft.utamaLevel}</option>
+                                    )}
+                                  {activeUtamaLevelRows.map((b) => (
+                                    <option key={b.id} value={b.level}>
+                                      {b.level}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <>
+                                  <input
+                                    type="text"
+                                    disabled={isProgramReadOnly}
+                                    value={draft.utamaLevel}
+                                    onChange={(e) =>
+                                      updateDraft((prev) => ({...prev, utamaLevel: e.target.value}))
+                                    }
+                                    placeholder={
+                                      draft.utamaKelas.trim()
+                                        ? 'Mis. Level 1 / Jilid 2 (opsional)'
+                                        : 'Pilih kelas dahulu'
+                                    }
+                                    className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
+                                  />
+                                  {draft.utamaKelas.trim() && (
+                                    <p className="mt-1 text-[11px] text-slate-400">
+                                      Opsi level mengikuti Bank Deskripsi P2AT Admin.
+                                    </p>
+                                  )}
+                                </>
+                              )}
+                            </div>
+
+                            <div className="sm:col-span-4">
                               <label className="block text-xs font-medium text-slate-600 mb-1">
                                 Predikat {konversiSource ? `(${konversiSource.mapel_nama})` : ''}
                               </label>
@@ -4073,12 +4287,33 @@ export function RaporWaliView({
                                 <select
                                   disabled={isProgramReadOnly}
                                   value={draft.utamaPredikat}
-                                  onChange={(e) =>
+                                  onChange={(e) => {
+                                    const nextPred = e.target.value;
+                                    const prevComposed = composedUtamaFromBank;
+                                    const nextComposed = composeFromBankRow(
+                                      draft.utamaKelas,
+                                      draft.utamaLevel,
+                                      nextPred
+                                    );
+                                    const shouldAutoFill =
+                                      Boolean(nextComposed) &&
+                                      (!draft.utamaKeterangan.trim() ||
+                                        draft.utamaKeterangan.trim() === prevComposed.trim());
+                                    if (shouldAutoFill && draft.utamaKeterangan.trim()) {
+                                      saveDescUndo(
+                                        'program:utama',
+                                        draft.utamaKeterangan,
+                                        'Urungkan isi otomatis'
+                                      );
+                                    }
                                     updateDraft((prev) => ({
                                       ...prev,
-                                      utamaPredikat: e.target.value,
-                                    }))
-                                  }
+                                      utamaPredikat: nextPred,
+                                      utamaKeterangan: shouldAutoFill
+                                        ? nextComposed
+                                        : prev.utamaKeterangan,
+                                    }));
+                                  }}
                                   className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-50"
                                 >
                                   <option value="">-- Pilih Predikat --</option>
@@ -4092,27 +4327,58 @@ export function RaporWaliView({
                             </div>
 
                             <div className="sm:col-span-12">
-                              <div className="flex items-center justify-between gap-2 mb-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                                 <label
                                   htmlFor="program-utama-ket"
                                   className="block text-xs font-medium text-slate-600"
                                 >
                                   Keterangan Capaian <span className="text-red-600">*</span>
                                 </label>
-                                {!isProgramReadOnly && draft.utamaKeterangan.length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      saveDescUndo('program:utama', draft.utamaKeterangan, 'Urungkan reset');
-                                      updateDraft((prev) => ({...prev, utamaKeterangan: ''}));
-                                    }}
-                                    title="Kosongkan keterangan capaian"
-                                    aria-label="Reset keterangan program utama"
-                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 hover:border-red-300 hover:bg-red-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-red-700 cursor-pointer"
-                                  >
-                                    <RotateCcw className="w-3 h-3" />
-                                    <span>Reset</span>
-                                  </button>
+                                {!isProgramReadOnly && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {composedUtamaFromBank &&
+                                      draft.utamaKeterangan.trim() !==
+                                        composedUtamaFromBank.trim() && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (draft.utamaKeterangan.trim()) {
+                                              saveDescUndo(
+                                                'program:utama',
+                                                draft.utamaKeterangan,
+                                                'Urungkan terapkan level'
+                                              );
+                                            }
+                                            updateDraft((prev) => ({
+                                              ...prev,
+                                              utamaKeterangan: composedUtamaFromBank,
+                                            }));
+                                            toast.success(
+                                              `Deskripsi dari level ${draft.utamaLevel} diterapkan.`
+                                            );
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 hover:bg-teal-100 px-2 py-0.5 text-[11px] font-semibold text-teal-800 cursor-pointer"
+                                        >
+                                          <Sparkles className="w-3 h-3" />
+                                          <span>Terapkan dari level</span>
+                                        </button>
+                                      )}
+                                    {draft.utamaKeterangan.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          saveDescUndo('program:utama', draft.utamaKeterangan, 'Urungkan reset');
+                                          updateDraft((prev) => ({...prev, utamaKeterangan: ''}));
+                                        }}
+                                        title="Kosongkan keterangan capaian"
+                                        aria-label="Reset keterangan program utama"
+                                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 hover:border-red-300 hover:bg-red-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-red-700 cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3 h-3" />
+                                        <span>Reset</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 )}
                               </div>
                               <textarea
@@ -4164,13 +4430,17 @@ export function RaporWaliView({
                           </div>
                         )}
                       </div>
+                      )}
 
                       {/* Baris 2: KANVAS (Wajib / Utama) */}
+                      {isProgramKanvasAktif && (
                       <div className="p-4 sm:px-5 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                             <Award className="w-4 h-4 text-teal-700 shrink-0" />
-                            <span>Baris 2 · Program KANVAS</span>
+                            <span>
+                              {isProgramUtamaAktif ? 'Baris 2 · Program KANVAS' : 'Program KANVAS'}
+                            </span>
                           </div>
                           {currentKanvasMentors.length > 0 ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800">
@@ -4370,11 +4640,13 @@ export function RaporWaliView({
                           </div>
                         </div>
                       </div>
+                      )}
                     </div>
                   </section>
+                  )}
 
                   {/* EKSTRAKURIKULER */}
-                  {(() => {
+                  {isEkskulAktif && (() => {
                     const pembinaMap = data?.ekskul_pembina_by_nama || {};
                     const getPembinaNames = (ekNama: string): string[] => {
                       const norm = ekNama.trim().toLowerCase();

@@ -330,13 +330,64 @@ export async function dbUpdatePengaturan(updates: Partial<PengaturanData>): Prom
   return normalizePengaturanRow(data as Partial<PengaturanData> & Record<string, unknown>);
 }
 
+function isMissingKelasFiturColumnError(msg: string): boolean {
+  const lower = (msg || '').toLowerCase();
+  return (
+    (lower.includes('program_aktif') ||
+      lower.includes('program_utama_aktif') ||
+      lower.includes('program_kanvas_aktif') ||
+      lower.includes('ekskul_aktif')) &&
+    (lower.includes('does not exist') ||
+      lower.includes('schema cache') ||
+      lower.includes('column') ||
+      lower.includes('42703'))
+  );
+}
+
+function normalizeKelasRow(row: Partial<KelasItem> & {id: string; nama: string; urutan: number; aktif: boolean}): KelasItem {
+  const programAktif = typeof row.program_aktif === 'boolean' ? row.program_aktif : true;
+  const programUtamaAktif =
+    typeof row.program_utama_aktif === 'boolean' ? row.program_utama_aktif : programAktif;
+  const programKanvasAktif =
+    typeof row.program_kanvas_aktif === 'boolean' ? row.program_kanvas_aktif : programAktif;
+  return {
+    id: row.id,
+    nama: row.nama,
+    urutan: row.urutan,
+    aktif: row.aktif,
+    program_aktif: programAktif,
+    program_utama_aktif: programUtamaAktif,
+    program_kanvas_aktif: programKanvasAktif,
+    ekskul_aktif: typeof row.ekskul_aktif === 'boolean' ? row.ekskul_aktif : true,
+  };
+}
+
 export async function dbListKelas(activeOnly = true): Promise<KelasItem[]> {
   const supabase = requireSupabase();
-  let q = supabase.from(SB_TABLES.kelas).select('id, nama, urutan, aktif');
+  let q = supabase
+    .from(SB_TABLES.kelas)
+    .select('id, nama, urutan, aktif, program_aktif, program_utama_aktif, program_kanvas_aktif, ekskul_aktif');
   if (activeOnly) q = q.eq('aktif', true);
-  const {data, error} = await q.order('urutan', {ascending: true}).order('nama', {ascending: true});
+  let {data, error} = await q.order('urutan', {ascending: true}).order('nama', {ascending: true});
+  if (error && isMissingKelasFiturColumnError(error.message)) {
+    let fallbackQ = supabase.from(SB_TABLES.kelas).select('id, nama, urutan, aktif, program_aktif, ekskul_aktif');
+    if (activeOnly) fallbackQ = fallbackQ.eq('aktif', true);
+    const fb = await fallbackQ.order('urutan', {ascending: true}).order('nama', {ascending: true});
+    if (fb.error && isMissingKelasFiturColumnError(fb.error.message)) {
+      let legacyQ = supabase.from(SB_TABLES.kelas).select('id, nama, urutan, aktif');
+      if (activeOnly) legacyQ = legacyQ.eq('aktif', true);
+      const lg = await legacyQ.order('urutan', {ascending: true}).order('nama', {ascending: true});
+      data = lg.data as typeof data;
+      error = lg.error;
+    } else {
+      data = fb.data as typeof data;
+      error = fb.error;
+    }
+  }
   if (error) throw new Error(error.message);
-  return (data || []) as KelasItem[];
+  return ((data || []) as Array<Partial<KelasItem> & {id: string; nama: string; urutan: number; aktif: boolean}>).map(
+    normalizeKelasRow
+  );
 }
 
 export async function dbUpsertKelas(nama: string, urutan: number): Promise<KelasItem> {
@@ -344,17 +395,28 @@ export async function dbUpsertKelas(nama: string, urutan: number): Promise<Kelas
   const {data, error} = await supabase
     .from(SB_TABLES.kelas)
     .upsert({nama, urutan, aktif: true}, {onConflict: 'nama'})
-    .select('id, nama, urutan, aktif')
+    .select('*')
     .single();
   if (error) throw new Error(error.message);
-  return data as KelasItem;
+  return normalizeKelasRow(
+    data as Partial<KelasItem> & {id: string; nama: string; urutan: number; aktif: boolean}
+  );
 }
 
 export async function dbUpdateKelas(id: string, updates: Partial<KelasItem>): Promise<KelasItem> {
   const supabase = requireSupabase();
   const {data, error} = await supabase.from(SB_TABLES.kelas).update(updates).eq('id', id).select('*').single();
-  if (error) throw new Error(error.message);
-  return data as KelasItem;
+  if (error) {
+    if (isMissingKelasFiturColumnError(error.message)) {
+      throw new Error(
+        'Kolom program_utama_aktif / program_kanvas_aktif / ekskul_aktif belum aktif di database. Jalankan migrasi supabase/migrations/20261224_kelas_program_ekskul_aktif.sql di SQL Editor Supabase.'
+      );
+    }
+    throw new Error(error.message);
+  }
+  return normalizeKelasRow(
+    data as Partial<KelasItem> & {id: string; nama: string; urutan: number; aktif: boolean}
+  );
 }
 
 export async function dbDeleteOrArchiveKelas(id: string): Promise<{archived?: boolean; deleted?: boolean}> {
@@ -1683,7 +1745,7 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
       supabase
         .from(SB_TABLES.rapor_program)
         .select(
-          'id, siswa_id, kategori, program, kelas_program, nilai_angka, predikat, keterangan, updated_at'
+          'id, siswa_id, kategori, program, kelas_program, level_program, nilai_angka, predikat, keterangan, updated_at'
         )
         .in('siswa_id', siswaIds),
       supabase
@@ -1703,8 +1765,14 @@ export async function dbGetRaporKelasBundle(siswaIds: string[]): Promise<{
     if (progRes.error && isMissingColumnError(progRes.error.message)) {
       progRes = (await supabase
         .from(SB_TABLES.rapor_program)
-        .select('id, siswa_id, kategori, program, kelas_program, predikat, keterangan, updated_at')
+        .select('id, siswa_id, kategori, program, kelas_program, nilai_angka, predikat, keterangan, updated_at')
         .in('siswa_id', siswaIds)) as unknown as typeof progResRaw;
+      if (progRes.error && isMissingColumnError(progRes.error.message)) {
+        progRes = (await supabase
+          .from(SB_TABLES.rapor_program)
+          .select('id, siswa_id, kategori, program, kelas_program, predikat, keterangan, updated_at')
+          .in('siswa_id', siswaIds)) as unknown as typeof progResRaw;
+      }
     }
 
     let eksRes = eksResRaw;
@@ -1770,9 +1838,10 @@ export async function dbSaveRaporSiswa(params: {
   userId: string;
   profil_lulusan?: Array<{dimensi_kode: number; predikat: string; deskripsi: string}>;
   program_unggulan?: {
-    utama: {
+    utama?: {
       program: 'Kitab Kuning' | 'Tahfizh';
       kelas_program: string;
+      level_program?: string;
       predikat: string;
       keterangan: string;
     } | null;
@@ -1847,29 +1916,38 @@ export async function dbSaveRaporSiswa(params: {
 
   if (params.program_unggulan) {
     const {utama, kanvas} = params.program_unggulan;
-    const upserts: Array<{
-      siswa_id: string;
-      kategori: 'utama' | 'kanvas';
-      program: RaporProgramNama;
-      kelas_program: string;
-      predikat: string;
-      keterangan: string;
-      diubah_oleh: string;
-      updated_at: string;
-    }> = [];
 
     if (utama) {
-      upserts.push({
+      const baseUtama = {
         siswa_id: siswaId,
-        kategori: 'utama',
+        kategori: 'utama' as const,
         program: utama.program,
         kelas_program: utama.kelas_program.trim(),
         predikat: utama.predikat.trim(),
         keterangan: utama.keterangan.trim(),
         diubah_oleh: userId,
         updated_at: nowIso,
-      });
-    } else {
+      };
+      const hasLevel = typeof utama.level_program === 'string';
+      const utamaRow = hasLevel
+        ? {...baseUtama, level_program: utama.level_program!.trim()}
+        : baseUtama;
+      let {error} = await supabase
+        .from(SB_TABLES.rapor_program)
+        .upsert(utamaRow, {onConflict: 'siswa_id,kategori'});
+      if (
+        error &&
+        hasLevel &&
+        isMissingColumnError(error.message) &&
+        error.message.toLowerCase().includes('level_program')
+      ) {
+        const retry = await supabase
+          .from(SB_TABLES.rapor_program)
+          .upsert(baseUtama, {onConflict: 'siswa_id,kategori'});
+        error = retry.error;
+      }
+      if (error) throwIfMissingTable(error.message);
+    } else if (utama === null) {
       const {error} = await supabase
         .from(SB_TABLES.rapor_program)
         .delete()
@@ -1879,29 +1957,28 @@ export async function dbSaveRaporSiswa(params: {
     }
 
     if (kanvas) {
-      upserts.push({
-        siswa_id: siswaId,
-        kategori: 'kanvas',
-        program: 'KANVAS',
-        kelas_program: kanvas.kelas_program.trim(),
-        predikat: kanvas.predikat.trim(),
-        keterangan: kanvas.keterangan.trim(),
-        diubah_oleh: userId,
-        updated_at: nowIso,
-      });
+      const {error} = await supabase
+        .from(SB_TABLES.rapor_program)
+        .upsert(
+          {
+            siswa_id: siswaId,
+            kategori: 'kanvas',
+            program: 'KANVAS',
+            kelas_program: kanvas.kelas_program.trim(),
+            predikat: kanvas.predikat.trim(),
+            keterangan: kanvas.keterangan.trim(),
+            diubah_oleh: userId,
+            updated_at: nowIso,
+          },
+          {onConflict: 'siswa_id,kategori'}
+        );
+      if (error) throwIfMissingTable(error.message);
     } else if (kanvas === null) {
       const {error} = await supabase
         .from(SB_TABLES.rapor_program)
         .delete()
         .eq('siswa_id', siswaId)
         .eq('kategori', 'kanvas');
-      if (error) throwIfMissingTable(error.message);
-    }
-
-    if (upserts.length > 0) {
-      const {error} = await supabase
-        .from(SB_TABLES.rapor_program)
-        .upsert(upserts, {onConflict: 'siswa_id,kategori'});
       if (error) throwIfMissingTable(error.message);
     }
   }
