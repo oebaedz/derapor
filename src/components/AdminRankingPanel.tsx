@@ -274,15 +274,10 @@ export function AdminRankingPanel({pengaturan}: Props) {
             {/* Judul Dokumen */}
             <div className="text-center mb-4">
               <h1 className="font-display text-[12pt] font-bold uppercase tracking-wide underline underline-offset-4">
-                Daftar Peringkat Peserta Didik (Top 3 per Rombel)
+                Daftar Peringkat Peserta Didik
               </h1>
               <div className="text-[9.5pt] font-medium mt-1.5">
                 {judulSumatif} · Semester {semester} · Tahun Ajaran {tahunAjaran}
-              </div>
-              <div className="text-[8pt] italic text-neutral-700 mt-0.5">
-                * Peringkat berdasarkan rata-rata nilai akhir
-                {excludedName ? ` (tanpa ${excludedName})` : ''}. Nilai seri memperoleh peringkat
-                sama (sistem 1, 2, 2, 4).
               </div>
             </div>
 
