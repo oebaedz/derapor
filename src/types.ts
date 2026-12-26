@@ -297,6 +297,8 @@ export interface LegerResponse {
   can_edit_sas: boolean;
   editable_mapel_ids: string[];
   accessible_kelas: KelasItem[];
+  excluded_konversi_mapel_id?: string | null;
+  excluded_konversi_mapel_nama?: string | null;
   remidi_migration_required?: boolean;
 }
 
@@ -876,5 +878,37 @@ export interface P2atAdminOverviewResponse {
   bank_migration_required: boolean;
   level_migration_required: boolean;
   template_migration_required: boolean;
+}
+
+export interface AdminRankingStudentRow {
+  siswa_id: string;
+  nama: string;
+  nis: string;
+  nisn: string;
+  kelas: string;
+  jumlah: number;
+  rata_rata: number;
+  rank: number;
+  terisi_mapel: number;
+  total_mapel: number;
+}
+
+export interface AdminRankingRombelGroup {
+  kelas: string;
+  urutan: number;
+  wali_nama: string;
+  wali_nip: string;
+  total_siswa: number;
+  scored_siswa: number;
+  top_students: AdminRankingStudentRow[];
+}
+
+export interface AdminRankingKelasResponse {
+  pengaturan: PengaturanData;
+  excluded_konversi_mapel_id: string | null;
+  excluded_konversi_mapel_nama: string | null;
+  total_mapel_ranking: number;
+  rombel_list: AdminRankingRombelGroup[];
+  generated_at: string;
 }
 

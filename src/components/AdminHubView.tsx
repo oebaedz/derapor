@@ -82,6 +82,7 @@ import {AdminEydPanel} from './AdminEydPanel';
 import {AdminImportPanel} from './AdminImportPanel';
 import {AdminKatrolPanel} from './AdminKatrolPanel';
 import {AdminProgramPanel} from './AdminProgramPanel';
+import {AdminRankingPanel} from './AdminRankingPanel';
 import {AdminWahaPanel} from './AdminWahaPanel';
 import {useToast} from './ToastProvider';
 
@@ -100,6 +101,7 @@ interface Props {
 type AdminSubTab =
   | 'siswa'
   | 'kelas_mapel'
+  | 'ranking'
   | 'katrol'
   | 'program'
   | 'ekskul'
@@ -113,6 +115,7 @@ type AdminSubTab =
 const VALID_ADMIN_TABS: AdminSubTab[] = [
   'siswa',
   'kelas_mapel',
+  'ranking',
   'katrol',
   'program',
   'ekskul',
@@ -149,7 +152,14 @@ interface AdminUiState {
 type AdminGroupTab = 'akademik' | 'program' | 'guru' | 'pengaturan';
 
 function getAdminGroupForTab(subTab: AdminSubTab): AdminGroupTab {
-  if (subTab === 'siswa' || subTab === 'kelas_mapel' || subTab === 'katrol') return 'akademik';
+  if (
+    subTab === 'siswa' ||
+    subTab === 'kelas_mapel' ||
+    subTab === 'ranking' ||
+    subTab === 'katrol'
+  ) {
+    return 'akademik';
+  }
   if (subTab === 'program' || subTab === 'ekskul') return 'program';
   if (subTab === 'akun' || subTab === 'pemetaan') return 'guru';
   return 'pengaturan';
@@ -1716,7 +1726,7 @@ export function AdminHubView({
   return (
     <div className="space-y-4 sm:space-y-5">
       {/* Header Banner: Administrasi & Ringkasan Status */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5">
+      <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5 print:hidden">
         <div className="text-[11px] sm:text-xs font-medium text-teal-700">
           {readOnly ? 'Mode Panitia (Hanya Baca)' : 'Panel Pengelola Kurikulum'}
         </div>
@@ -1792,7 +1802,7 @@ export function AdminHubView({
       </div>
 
       {readOnly && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] sm:text-xs text-amber-900">
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] sm:text-xs text-amber-900 print:hidden">
           {isBroadViewer
             ? `Anda masuk sebagai Panitia. Data master hanya-baca${
                 canManageDeadlines || canBroadcastWa || canEditIdentitas
@@ -1845,6 +1855,7 @@ export function AdminHubView({
                   },
                 ]
               : []),
+            ...(isBroadViewer ? [{id: 'ranking' as const, label: 'Daftar Ranking'}] : []),
             ...(isStrictAdmin ? [{id: 'katrol' as const, label: 'Kalibrasi Nilai'}] : []),
           ],
           program: isBroadViewer
@@ -1870,7 +1881,7 @@ export function AdminHubView({
         const nestedTabs = rawNested && rawNested.length > 1 ? rawNested : undefined;
 
         return (
-          <div className="flex flex-col items-start gap-2">
+          <div className="flex flex-col items-start gap-2 print:hidden">
             {groups.length > 1 && (
               <div className="grid grid-cols-2 sm:inline-flex sm:flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-xl w-full sm:w-auto">
                 {groups.map((g) => {
@@ -2255,6 +2266,10 @@ export function AdminHubView({
           onPengaturanChanged={onPengaturanChanged}
           onDataChanged={() => void loadAll()}
         />
+      )}
+
+      {isBroadViewer && tab === 'ranking' && (
+        <AdminRankingPanel pengaturan={pengaturan} />
       )}
 
       {isStrictAdmin && tab === 'katrol' && (

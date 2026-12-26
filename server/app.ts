@@ -1854,9 +1854,11 @@ export function createApiApp(): express.Express {
       dbListKatrolNilai(),
     ]);
     const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
-    const excludedKonversiMapelId = konversiConfig.aktif
-      ? findKonversiSourceMapel(activeMapel, konversiConfig)?.id || null
+    const excludedKonversiMapel = konversiConfig.aktif
+      ? findKonversiSourceMapel(activeMapel, konversiConfig)
       : null;
+    const excludedKonversiMapelId = excludedKonversiMapel?.id || null;
+    const excludedKonversiMapelNama = excludedKonversiMapel?.nama || null;
     const katrolMap = buildKatrolMap(
       katrolRes.rows,
       excludedKonversiMapelId,
@@ -2048,6 +2050,8 @@ export function createApiApp(): express.Express {
         can_edit_sas: canEditSas,
         editable_mapel_ids: Array.from(editableMapelIdSet),
         accessible_kelas: accessibleKelas,
+        excluded_konversi_mapel_id: excludedKonversiMapelId,
+        excluded_konversi_mapel_nama: excludedKonversiMapelNama,
         remidi_migration_required: nilaiMeta.remidi_migration_required,
       });
       return;
@@ -2182,7 +2186,148 @@ export function createApiApp(): express.Express {
       can_edit_sas: canEditSas,
       editable_mapel_ids: editableMapelIds,
       accessible_kelas: accessibleKelas,
+      excluded_konversi_mapel_id: excludedKonversiMapelId,
+      excluded_konversi_mapel_nama: excludedKonversiMapelNama,
       remidi_migration_required: nilaiMeta.remidi_migration_required,
+    });
+  });
+
+  // Top 3 ranking per rombel (untuk Admin & Panitia, siap cetak dengan kop & TTD kepala sekolah)
+  app.get('/api/admin/ranking-kelas', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!isAdminOrPanitia(user)) {
+      res.status(403).json({error: 'Hanya Admin atau Panitia yang dapat mengakses daftar ranking semua kelas.'});
+      return;
+    }
+    const [pengaturan, allKelas, activeMapel, katrolRes, siswaBundle, profiles] = await Promise.all([
+      dbGetPengaturan(),
+      dbListKelas(true),
+      dbListMapel(true),
+      dbListKatrolNilai(),
+      dbListSiswaIdentitas(undefined, true),
+      dbListProfiles(true),
+    ]);
+
+    const konversiConfig = normalizeKonversiConfig(pengaturan.konversi_program);
+    const excludedKonversiMapel = konversiConfig.aktif
+      ? findKonversiSourceMapel(activeMapel, konversiConfig)
+      : null;
+    const excludedKonversiMapelId = excludedKonversiMapel?.id || null;
+    const excludedKonversiMapelNama = excludedKonversiMapel?.nama || null;
+
+    const rankingMapels = excludedKonversiMapelId
+      ? activeMapel.filter((m) => m.id !== excludedKonversiMapelId)
+      : activeMapel;
+
+    const katrolMap = buildKatrolMap(
+      katrolRes.rows,
+      excludedKonversiMapelId,
+      Boolean(pengaturan.katrol_hanya_non_remidi)
+    );
+
+    const siswaIds = siswaBundle.rows.map((s) => s.id);
+    const nilaiMeta =
+      siswaIds.length > 0
+        ? await dbListNilaiWithMeta({siswaIds})
+        : {rows: [], remidi_migration_required: false};
+    const nilaiByKey = new Map<string, (typeof nilaiMeta.rows)[number]>();
+    for (const n of nilaiMeta.rows) {
+      nilaiByKey.set(`${n.siswa_id}|${n.mapel_id}`, n);
+    }
+
+    const waliByKelas = new Map<string, {nama: string; nip: string}>();
+    for (const p of profiles) {
+      if (p.aktif && p.kelas_wali && !waliByKelas.has(p.kelas_wali)) {
+        waliByKelas.set(p.kelas_wali, {nama: p.nama, nip: p.nip || ''});
+      }
+    }
+
+    const studentsByKelas = new Map<string, typeof siswaBundle.rows>();
+    for (const s of siswaBundle.rows) {
+      const list = studentsByKelas.get(s.kelas) || [];
+      list.push(s);
+      studentsByKelas.set(s.kelas, list);
+    }
+
+    const sortedKelas = [...allKelas].sort((a, b) => {
+      if (a.urutan !== b.urutan) return a.urutan - b.urutan;
+      return a.nama.localeCompare(b.nama, 'id');
+    });
+
+    const rombelList = sortedKelas.map((k, idx) => {
+      const classStudents = studentsByKelas.get(k.nama) || [];
+      const wali = waliByKelas.get(k.nama);
+
+      const scored = classStudents
+        .map((s) => {
+          let sum = 0;
+          let count = 0;
+          for (const m of rankingMapels) {
+            const raw = nilaiByKey.get(`${s.id}|${m.id}`);
+            const calc = computeNilaiBundle({
+              sas: raw?.sas ?? null,
+              rt: raw?.rt ?? null,
+              rph: raw?.rph ?? null,
+              nilaiRemidi: raw?.nilai_remidi ?? null,
+              hanyaSas: m.hanya_sas,
+              kkm: m.kkm,
+              katrol: katrolMap.get(`${s.kelas}|${m.id}`) || null,
+            });
+            if (typeof calc.nilai_akhir === 'number' && Number.isFinite(calc.nilai_akhir)) {
+              sum += calc.nilai_akhir;
+              count += 1;
+            }
+          }
+          if (count === 0) return null;
+          return {
+            siswa_id: s.id,
+            nama: s.nama,
+            nis: s.nis || '',
+            nisn: s.nisn || '',
+            kelas: s.kelas,
+            jumlah: Math.round(sum * 100) / 100,
+            rata_rata: Math.round((sum / count) * 100) / 100,
+            terisi_mapel: count,
+            total_mapel: rankingMapels.length,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null)
+        .sort((a, b) => {
+          if (b.rata_rata !== a.rata_rata) return b.rata_rata - a.rata_rata;
+          if (b.jumlah !== a.jumlah) return b.jumlah - a.jumlah;
+          return a.nama.localeCompare(b.nama, 'id');
+        });
+
+      let currentRank = 0;
+      let prevAvg: number | null = null;
+      const ranked = scored.map((r, pos) => {
+        if (prevAvg === null || r.rata_rata !== prevAvg) {
+          currentRank = pos + 1;
+          prevAvg = r.rata_rata;
+        }
+        return {...r, rank: currentRank};
+      });
+
+      const topStudents = ranked.filter((r) => r.rank <= 3);
+
+      return {
+        kelas: k.nama,
+        urutan: k.urutan ?? idx,
+        wali_nama: wali?.nama || '',
+        wali_nip: wali?.nip || '',
+        total_siswa: classStudents.length,
+        scored_siswa: scored.length,
+        top_students: topStudents,
+      };
+    });
+
+    res.json({
+      pengaturan,
+      excluded_konversi_mapel_id: excludedKonversiMapelId,
+      excluded_konversi_mapel_nama: excludedKonversiMapelNama,
+      total_mapel_ranking: rankingMapels.length,
+      rombel_list: rombelList,
+      generated_at: new Date().toISOString(),
     });
   });
 

@@ -43,8 +43,12 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
   const legerSheetName = isAllClasses ? 'Leger Semua Kelas' : `Leger ${leger.kelas}`.slice(0, 31);
   XLSX.utils.book_append_sheet(wb, wsLeger, legerSheetName);
 
-  // Sheet 2: Leger Semua Mapel + Jumlah, Rata-rata, Rank Kelas
-  const mapelCount = leger.mapel_list.length;
+  // Sheet 2: Leger Tanpa Mapel Konversi (P2AT) + Jumlah, Rata-rata, Rank Kelas
+  const excludedMapelId = leger.excluded_konversi_mapel_id || null;
+  const rankMapels = excludedMapelId
+    ? leger.mapel_list.filter((m) => m.id !== excludedMapelId)
+    : leger.mapel_list;
+  const mapelCount = rankMapels.length;
   const firstMapelColIdx = 3; // No (0), Kelas (1), Nama Siswa (2), Mapel... (3+)
   const lastMapelColIdx = firstMapelColIdx + mapelCount - 1;
   const jumlahColIdx = firstMapelColIdx + mapelCount + 1; // after 'Mapel Terisi'
@@ -54,9 +58,12 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
   const studentStats = leger.students.map((st, rowIdx) => {
     let sum = 0;
     let count = 0;
-    const mapelVals = leger.mapel_list.map((m) => {
+    let visibleCount = 0;
+    const mapelVals = rankMapels.map((m) => {
       const c = st.nilai_by_mapel[m.id];
-      if (!c || c.hidden || typeof c.nilai_akhir !== 'number' || !Number.isFinite(c.nilai_akhir)) {
+      if (!c || c.hidden) return '';
+      visibleCount += 1;
+      if (typeof c.nilai_akhir !== 'number' || !Number.isFinite(c.nilai_akhir)) {
         return '';
       }
       sum += c.nilai_akhir;
@@ -70,14 +77,14 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
       kelas: st.kelas,
       nama: st.nama,
       mapelVals,
-      filledLabel: `${st.terisi_mapel}/${st.total_mapel}`,
+      filledLabel: `${count}/${visibleCount}`,
       count,
       sum: roundedSum,
       avg: roundedAvg,
     };
   });
 
-  // Group indices by kelas to compute per-class competition ranking (1, 2, 2, 4) by Jumlah desc
+  // Group indices by kelas to compute per-class competition ranking (1, 2, 2, 4) by Rata-rata desc (excluding P2AT)
   const indicesByKelas = new Map<string, number[]>();
   for (const stat of studentStats) {
     const bucket = indicesByKelas.get(stat.kelas);
@@ -109,15 +116,15 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
 
     const scored = indices
       .map((i) => studentStats[i])
-      .filter((s) => s.sum !== null)
-      .sort((a, b) => (b.sum ?? 0) - (a.sum ?? 0));
+      .filter((s) => s.avg !== null)
+      .sort((a, b) => (b.avg ?? 0) - (a.avg ?? 0));
 
     let currentRank = 0;
-    let prevSum: number | null = null;
+    let prevAvg: number | null = null;
     scored.forEach((s, pos) => {
-      if (prevSum === null || s.sum !== prevSum) {
+      if (prevAvg === null || s.avg !== prevAvg) {
         currentRank = pos + 1;
-        prevSum = s.sum;
+        prevAvg = s.avg;
       }
       rankByRowIdx.set(s.rowIdx, currentRank);
     });
@@ -127,7 +134,7 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
     'No',
     'Kelas',
     'Nama Siswa',
-    ...leger.mapel_list.map((m) => m.nama),
+    ...rankMapels.map((m) => m.nama),
     'Mapel Terisi',
     'Jumlah',
     'Rata-rata',
@@ -178,11 +185,11 @@ export async function exportLegerToExcel(leger: LegerResponse, remidiItems: Remi
       if (rankVal !== undefined) {
         const classRange = contiguousRangeByKelas.get(s.kelas);
         if (classRange) {
-          const sumRange = `$${jumlahCol}$${classRange.startRow}:$${jumlahCol}$${classRange.endRow}`;
+          const avgRange = `$${rataCol}$${classRange.startRow}:$${rataCol}$${classRange.endRow}`;
           wsRank[rankAddr] = {
             t: 'n',
             v: rankVal,
-            f: `IF(${sumAddr}="","",RANK(${sumAddr},${sumRange},0))`,
+            f: `IF(${avgAddr}="","",RANK(${avgAddr},${avgRange},0))`,
             z: '0',
           };
         } else {
